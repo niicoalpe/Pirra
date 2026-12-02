@@ -1,0 +1,300 @@
+export type Json =
+  | string
+  | number
+  | boolean
+  | null
+  | { [key: string]: Json | undefined }
+  | Json[]
+
+export type BetStatus = 'open' | 'closed' | 'resolved'
+export type BetOption = 'A' | 'B'
+
+export type Database = {
+  public: {
+    Tables: {
+      groups: {
+        Row: {
+          id: string
+          name: string
+          invite_code: string
+          created_by: string
+          current_week_start: string
+          created_at: string
+        }
+        Insert: {
+          id?: string
+          name: string
+          invite_code?: string
+          created_by: string
+          current_week_start?: string
+          created_at?: string
+        }
+        Update: {
+          id?: string
+          name?: string
+          invite_code?: string
+          created_by?: string
+          current_week_start?: string
+          created_at?: string
+        }
+        Relationships: []
+      }
+      group_members: {
+        Row: {
+          id: string
+          group_id: string
+          user_id: string
+          nickname: string
+          balance: number
+          last_rescue_at: string | null
+        }
+        Insert: {
+          id?: string
+          group_id: string
+          user_id: string
+          nickname: string
+          balance?: number
+          last_rescue_at?: string | null
+        }
+        Update: {
+          id?: string
+          group_id?: string
+          user_id?: string
+          nickname?: string
+          balance?: number
+          last_rescue_at?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: 'group_members_group_id_fkey'
+            columns: ['group_id']
+            isOneToOne: false
+            referencedRelation: 'groups'
+            referencedColumns: ['id']
+          },
+        ]
+      }
+      bets: {
+        Row: {
+          id: string
+          group_id: string
+          creator_id: string
+          title: string
+          option_a: string
+          option_b: string
+          is_daily: boolean
+          bonus_pot: number
+          closes_at: string
+          status: BetStatus
+          winner_option: BetOption | null
+          proof_image_url: string | null
+          created_at: string
+        }
+        Insert: {
+          id?: string
+          group_id: string
+          creator_id: string
+          title: string
+          option_a: string
+          option_b: string
+          is_daily?: boolean
+          bonus_pot?: number
+          closes_at: string
+          status?: BetStatus
+          winner_option?: BetOption | null
+          proof_image_url?: string | null
+          created_at?: string
+        }
+        Update: {
+          id?: string
+          group_id?: string
+          creator_id?: string
+          title?: string
+          option_a?: string
+          option_b?: string
+          is_daily?: boolean
+          bonus_pot?: number
+          closes_at?: string
+          status?: BetStatus
+          winner_option?: BetOption | null
+          proof_image_url?: string | null
+          created_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: 'bets_group_id_fkey'
+            columns: ['group_id']
+            isOneToOne: false
+            referencedRelation: 'groups'
+            referencedColumns: ['id']
+          },
+        ]
+      }
+      wagers: {
+        Row: {
+          id: string
+          bet_id: string
+          user_id: string
+          chosen_option: BetOption
+          amount: number
+          created_at: string
+        }
+        Insert: {
+          id?: string
+          bet_id: string
+          user_id: string
+          chosen_option: BetOption
+          amount: number
+          created_at?: string
+        }
+        Update: {
+          id?: string
+          bet_id?: string
+          user_id?: string
+          chosen_option?: BetOption
+          amount?: number
+          created_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: 'wagers_bet_id_fkey'
+            columns: ['bet_id']
+            isOneToOne: false
+            referencedRelation: 'bets'
+            referencedColumns: ['id']
+          },
+        ]
+      }
+      weekly_history: {
+        Row: {
+          id: string
+          group_id: string
+          week_start: string
+          winner_nickname: string
+          winner_balance: number
+          loser_nickname: string
+          loser_balance: number
+          created_at: string
+        }
+        Insert: {
+          id?: string
+          group_id: string
+          week_start: string
+          winner_nickname: string
+          winner_balance: number
+          loser_nickname: string
+          loser_balance: number
+          created_at?: string
+        }
+        Update: {
+          id?: string
+          group_id?: string
+          week_start?: string
+          winner_nickname?: string
+          winner_balance?: number
+          loser_nickname?: string
+          loser_balance?: number
+          created_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: 'weekly_history_group_id_fkey'
+            columns: ['group_id']
+            isOneToOne: false
+            referencedRelation: 'groups'
+            referencedColumns: ['id']
+          },
+        ]
+      }
+    }
+    Views: {
+      [_ in never]: never
+    }
+    Functions: {
+      is_group_member: {
+        Args: {
+          p_group_id: string
+        }
+        Returns: boolean
+      }
+      user_has_wager_on_bet: {
+        Args: {
+          p_bet_id: string
+        }
+        Returns: boolean
+      }
+      create_bet: {
+        Args: {
+          p_group_id: string
+          p_title: string
+          p_option_a: string
+          p_option_b: string
+          p_closes_at: string
+          p_is_daily?: boolean
+        }
+        Returns: Database['public']['Tables']['bets']['Row']
+      }
+      place_wager: {
+        Args: {
+          p_bet_id: string
+          p_option: BetOption
+          p_amount: number
+        }
+        Returns: Database['public']['Tables']['wagers']['Row']
+      }
+      resolve_bet: {
+        Args: {
+          p_bet_id: string
+          p_winner_option: BetOption
+          p_proof_url?: string | null
+        }
+        Returns: Database['public']['Tables']['bets']['Row']
+      }
+      claim_daily_rescue: {
+        Args: {
+          p_group_id: string
+        }
+        Returns: Database['public']['Tables']['group_members']['Row']
+      }
+      check_and_reset_week: {
+        Args: {
+          p_group_id: string
+        }
+        Returns: boolean
+      }
+      create_group_with_member: {
+        Args: {
+          p_name: string
+          p_nickname: string
+        }
+        Returns: Database['public']['Tables']['groups']['Row']
+      }
+      join_group_by_code: {
+        Args: {
+          p_invite_code: string
+          p_nickname: string
+        }
+        Returns: Database['public']['Tables']['groups']['Row']
+      }
+    }
+    Enums: {
+      [_ in never]: never
+    }
+    CompositeTypes: {
+      [_ in never]: never
+    }
+  }
+}
+
+export type Tables<T extends keyof Database['public']['Tables']> =
+  Database['public']['Tables'][T]['Row']
+export type TablesInsert<T extends keyof Database['public']['Tables']> =
+  Database['public']['Tables'][T]['Insert']
+export type TablesUpdate<T extends keyof Database['public']['Tables']> =
+  Database['public']['Tables'][T]['Update']
+
+export type Group = Tables<'groups'>
+export type GroupMember = Tables<'group_members'>
+export type Bet = Tables<'bets'>
+export type Wager = Tables<'wagers'>
+export type WeeklyHistory = Tables<'weekly_history'>
