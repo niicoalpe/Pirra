@@ -1,61 +1,12 @@
 import { useState } from 'react'
-import { Flame, Plus, Trophy, AlertTriangle, Users, Loader2 } from 'lucide-react'
+import { Flame, Plus, Trophy, Loader2 } from 'lucide-react'
 import { usePirraSession } from './hooks/usePirraSession'
 import { AuthScreen } from './components/AuthScreen'
 import { GroupOnboarding } from './components/GroupOnboarding'
 import { Header } from './components/Header'
+import { BetsFeed } from './components/BetsFeed'
 
 type Tab = 'apuestas' | 'crear' | 'ranking'
-
-interface SampleBet {
-  id: string
-  author: string
-  handle: string
-  timeAgo: string
-  question: string
-  pool: number
-  participants: number
-  yesOdds: string
-  noOdds: string
-  hot?: boolean
-}
-
-const SAMPLE_BETS: SampleBet[] = [
-  {
-    id: '1',
-    author: 'Marcos',
-    handle: '@marcos',
-    timeAgo: 'hace 12m',
-    question: '¿Llega Dani antes de las 23:30 al bar?',
-    pool: 320,
-    participants: 6,
-    yesOdds: 'x2.40',
-    noOdds: 'x1.55',
-    hot: true,
-  },
-  {
-    id: '2',
-    author: 'Lucía',
-    handle: '@lucia',
-    timeAgo: 'hace 45m',
-    question: 'Más de 2.5 goles en el partido de esta noche',
-    pool: 540,
-    participants: 9,
-    yesOdds: 'x1.85',
-    noOdds: 'x1.95',
-  },
-  {
-    id: '3',
-    author: 'Hugo',
-    handle: '@hugo',
-    timeAgo: 'hace 2h',
-    question: '¿Se cae el servidor antes del viernes?',
-    pool: 180,
-    participants: 4,
-    yesOdds: 'x1.70',
-    noOdds: 'x2.20',
-  },
-]
 
 const SAMPLE_RANKING = [
   { pos: 1, name: 'Lucía', handle: '@lucia', delta: '+480 pts', winRate: '72%', positive: true },
@@ -77,6 +28,7 @@ export function App() {
     joinGroup,
     dismissPendingJoin,
     signOut,
+    refreshMemberships,
   } = usePirraSession()
 
   const [activeTab, setActiveTab] = useState<Tab>('apuestas')
@@ -126,87 +78,13 @@ export function App() {
         {/* Contenido principal */}
         <main className="flex-1 px-4 pt-4 pb-28 space-y-4">
           {activeTab === 'apuestas' && (
-            <section className="space-y-3">
-              <div className="flex items-center justify-between">
-                <h2 className="text-sm font-semibold uppercase tracking-wider text-zinc-400">
-                  Apuestas activas
-                </h2>
-                <span className="inline-flex items-center gap-1.5 text-xs font-medium text-rose-400 bg-rose-500/10 border border-rose-500/20 px-2.5 py-0.5 rounded-full">
-                  <span className="w-1.5 h-1.5 rounded-full bg-rose-500 animate-pulse" />
-                  En vivo
-                </span>
-              </div>
-
-              {SAMPLE_BETS.map((bet) => (
-                <article
-                  key={bet.id}
-                  className="bg-zinc-900/90 border border-zinc-800/80 rounded-2xl p-4 space-y-3.5 shadow-lg shadow-black/30"
-                >
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2.5">
-                      <div className="w-8 h-8 rounded-full bg-zinc-800 border border-zinc-700 flex items-center justify-center text-xs font-bold text-zinc-200">
-                        {bet.author[0]}
-                      </div>
-                      <div>
-                        <p className="text-sm font-semibold text-zinc-100 leading-none">
-                          {bet.author}
-                        </p>
-                        <p className="text-xs text-zinc-500 mt-0.5">
-                          {bet.handle} · {bet.timeAgo}
-                        </p>
-                      </div>
-                    </div>
-
-                    {bet.hot && (
-                      <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-400 bg-rose-500/10 border border-rose-500/25 px-2 py-0.5 rounded-full">
-                        <AlertTriangle className="w-3 h-3" />
-                        Riesgo alto
-                      </span>
-                    )}
-                  </div>
-
-                  <p className="text-base font-semibold text-zinc-50 leading-snug">
-                    {bet.question}
-                  </p>
-
-                  <div className="grid grid-cols-2 gap-2.5">
-                    <button
-                      type="button"
-                      className="flex items-center justify-between rounded-xl bg-lime-400/10 hover:bg-lime-400/15 border border-lime-400/30 px-3 py-2.5 text-left transition-colors"
-                    >
-                      <span className="text-xs font-semibold text-lime-300">
-                        A favor
-                      </span>
-                      <span className="text-sm font-black text-lime-400">
-                        {bet.yesOdds}
-                      </span>
-                    </button>
-
-                    <button
-                      type="button"
-                      className="flex items-center justify-between rounded-xl bg-rose-500/10 hover:bg-rose-500/15 border border-rose-500/30 px-3 py-2.5 text-left transition-colors"
-                    >
-                      <span className="text-xs font-semibold text-rose-300">
-                        En contra
-                      </span>
-                      <span className="text-sm font-black text-rose-400">
-                        {bet.noOdds}
-                      </span>
-                    </button>
-                  </div>
-
-                  <div className="flex items-center justify-between pt-1 border-t border-zinc-800/70 text-xs text-zinc-400">
-                    <span className="inline-flex items-center gap-1.5">
-                      <Users className="w-3.5 h-3.5 text-zinc-500" />
-                      {bet.participants} colegas dentro
-                    </span>
-                    <span className="font-semibold text-zinc-300">
-                      Bote: <span className="text-lime-400">{bet.pool} pts</span>
-                    </span>
-                  </div>
-                </article>
-              ))}
-            </section>
+            <BetsFeed
+              groupId={activeMembership.group.id}
+              userId={user.id}
+              userBalance={activeMembership.member.balance}
+              onBalanceChanged={refreshMemberships}
+              onGoToCreate={() => setActiveTab('crear')}
+            />
           )}
 
           {activeTab === 'crear' && (

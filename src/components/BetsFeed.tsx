@@ -1,0 +1,283 @@
+import { useMemo, useState } from 'react'
+import {
+  AlertCircle,
+  Flame,
+  Loader2,
+  Plus,
+  RefreshCw,
+  Trophy,
+} from 'lucide-react'
+import { useGroupBets, useNow } from '../hooks/useGroupBets'
+import { getOptionLabel } from '../lib/betUtils'
+import type { Bet, BetOption } from '../types/database'
+import { BetCard } from './BetCard'
+import { EmpirrarModal } from './EmpirrarModal'
+import { ProofImageModal } from './ProofImageModal'
+
+type FeedSubTab = 'activas' | 'resueltas'
+
+interface BetsFeedProps {
+  groupId: string
+  userId: string
+  userBalance: number
+  onBalanceChanged: () => Promise<void>
+  onGoToCreate?: () => void
+}
+
+export function BetsFeed({
+  groupId,
+  userId,
+  userBalance,
+  onBalanceChanged,
+  onGoToCreate,
+}: BetsFeedProps) {
+  const { bets, loading, refreshing, error, refetch, placeWager } =
+    useGroupBets(groupId, userId)
+  const nowMs = useNow(1000)
+
+  const [subTab, setSubTab] = useState<FeedSubTab>('activas')
+  const [modalState, setModalState] = useState<{
+    bet: Bet
+    initialOption: BetOption
+  } | null>(null)
+  const [proofBet, setProofBet] = useState<Bet | null>(null)
+
+  // 1. Apuesta diaria más reciente que esté abierta (status = 'open' y no expirada)
+  const featuredDailyBet = useMemo(() => {
+    return (
+      bets.find(
+        (item) =>
+          item.bet.is_daily &&
+          item.bet.status === 'open' &&
+          new Date(item.bet.closes_at).getTime() > nowMs
+      ) ?? null
+    )
+  }, [bets, nowMs])
+
+  // 2. Resto de apuestas separadas en Activas y Resueltas
+  const { activeBets, resolvedBets } = useMemo(() => {
+    const active = []
+    const resolved = []
+
+    for (const item of bets) {
+      if (featuredDailyBet && item.bet.id === featuredDailyBet.bet.id) {
+        continue
+      }
+      if (item.bet.status === 'resolved') {
+        resolved.push(item)
+      } else {
+        active.push(item)
+      }
+    }
+
+    return { activeBets: active, resolvedBets: resolved }
+  }, [bets, featuredDailyBet])
+
+  const handleOpenEmpirrar = (bet: Bet, initialOption: BetOption = 'A') => {
+    setModalState({ bet, initialOption })
+  }
+
+  const handleConfirmWager = async (
+    betId: string,
+    option: BetOption,
+    amount: number
+  ) => {
+    await placeWager(betId, option, amount)
+    await onBalanceChanged()
+  }
+
+  if (loading) {
+    return (
+      <section className="space-y-4">
+        <div className="flex flex-col items-center justify-center py-16 gap-3 text-zinc-400">
+          <Loader2 className="w-6 h-6 text-lime-400 animate-spin" />
+          <p className="text-xs font-medium">Cargando apuestas del grupo...</p>
+        </div>
+      </section>
+    )
+  }
+
+  if (error) {
+    return (
+      <section className="rounded-2xl bg-rose-500/10 border border-rose-500/25 p-4 space-y-3">
+        <div className="flex items-start gap-2.5 text-rose-300">
+          <AlertCircle className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
+          <div className="space-y-1">
+            <p className="text-sm font-bold">Error al cargar las apuestas</p>
+            <p className="text-xs text-rose-300/80">{error}</p>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={() => void refetch()}
+          className="inline-flex items-center gap-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 px-3.5 py-2 text-xs font-bold text-zinc-100 transition-colors"
+        >
+          <RefreshCw className="w-3.5 h-3.5" />
+          <span>Reintentar</span>
+        </button>
+      </section>
+    )
+  }
+
+  const displayedBets = subTab === 'activas' ? activeBets : resolvedBets
+
+  return (
+    <section className="space-y-4">
+      {/* 1. Apuesta Diaria destacada arriba de todo */}
+      {featuredDailyBet && (
+        <BetCard
+          item={featuredDailyBet}
+          currentUserId={userId}
+          nowMs={nowMs}
+          isFeaturedDaily
+          onEmpirrar={handleOpenEmpirrar}
+          onViewProof={setProofBet}
+        />
+      )}
+
+      {/* 2. Sub-pestañas Activas / Resueltas + botón recargar */}
+      <div className="flex items-center justify-between gap-2">
+        <div
+          role="tablist"
+          aria-label="Filtrar apuestas"
+          className="inline-flex items-center rounded-xl bg-zinc-900 border border-zinc-800/90 p-1 gap-1"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={subTab === 'activas'}
+            onClick={() => setSubTab('activas')}
+            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
+              subTab === 'activas'
+                ? 'bg-lime-400 text-zinc-950 shadow-sm'
+                : 'text-zinc-400 hover:text-zinc-200'
+            }`}
+          >
+            <span>Activas</span>
+            <span
+              className={`text-[10px] font-black px-1.5 py-0.2 rounded-full ${
+                subTab === 'activas'
+                  ? 'bg-zinc-950/15 text-zinc-950'
+                  : 'bg-zinc-800 text-zinc-400'
+              }`}
+            >
+              {activeBets.length}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={subTab === 'resueltas'}
+            onClick={() => setSubTab('resueltas')}
+            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
+              subTab === 'resueltas'
+                ? 'bg-lime-400 text-zinc-950 shadow-sm'
+                : 'text-zinc-400 hover:text-zinc-200'
+            }`}
+          >
+            <span>Resueltas</span>
+            <span
+              className={`text-[10px] font-black px-1.5 py-0.2 rounded-full ${
+                subTab === 'resueltas'
+                  ? 'bg-zinc-950/15 text-zinc-950'
+                  : 'bg-zinc-800 text-zinc-400'
+              }`}
+            >
+              {resolvedBets.length}
+            </span>
+          </button>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => void refetch()}
+          disabled={refreshing}
+          aria-label="Actualizar apuestas"
+          title="Actualizar apuestas"
+          className="w-8 h-8 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-400 hover:text-zinc-200 flex items-center justify-center transition-colors disabled:opacity-50"
+        >
+          <RefreshCw
+            className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin text-lime-400' : ''}`}
+          />
+        </button>
+      </div>
+
+      {/* Lista de tarjetas o estado vacío */}
+      {displayedBets.length === 0 ? (
+        <div className="rounded-2xl bg-zinc-900/60 border border-zinc-800/70 px-5 py-10 text-center space-y-3">
+          <div className="w-11 h-11 rounded-2xl bg-zinc-800/90 border border-zinc-700/80 flex items-center justify-center mx-auto text-zinc-400">
+            {subTab === 'activas' ? (
+              <Flame className="w-5 h-5 text-lime-400" />
+            ) : (
+              <Trophy className="w-5 h-5 text-amber-400" />
+            )}
+          </div>
+          <div className="space-y-1">
+            <p className="text-sm font-bold text-zinc-200">
+              {subTab === 'activas'
+                ? featuredDailyBet
+                  ? 'No hay más apuestas activas'
+                  : 'No hay apuestas activas todavía'
+                : 'Aún no hay apuestas resueltas'}
+            </p>
+            <p className="text-xs text-zinc-500 max-w-xs mx-auto">
+              {subTab === 'activas'
+                ? 'Lanza un reto rápido al grupo para que tus colegas se empirren.'
+                : 'Cuando se resuelvan las apuestas del grupo aparecerán aquí con el ganador y la foto de prueba.'}
+            </p>
+          </div>
+
+          {subTab === 'activas' && onGoToCreate && (
+            <button
+              type="button"
+              onClick={onGoToCreate}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-lime-400 hover:bg-lime-300 text-zinc-950 font-black text-xs px-4 py-2.5 transition-colors"
+            >
+              <Plus className="w-4 h-4 stroke-[2.5]" />
+              <span>Crear apuesta</span>
+            </button>
+          )}
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {displayedBets.map((item) => (
+            <BetCard
+              key={item.bet.id}
+              item={item}
+              currentUserId={userId}
+              nowMs={nowMs}
+              onEmpirrar={handleOpenEmpirrar}
+              onViewProof={setProofBet}
+            />
+          ))}
+        </div>
+      )}
+
+      {/* Modal / Bottom-sheet Empirrar */}
+      {modalState && (
+        <EmpirrarModal
+          bet={modalState.bet}
+          initialOption={modalState.initialOption}
+          balance={userBalance}
+          onClose={() => setModalState(null)}
+          onConfirm={handleConfirmWager}
+        />
+      )}
+
+      {/* Lightbox Foto de Prueba */}
+      {proofBet && proofBet.proof_image_url && (
+        <ProofImageModal
+          title={proofBet.title}
+          winnerLabel={
+            proofBet.winner_option
+              ? getOptionLabel(proofBet, proofBet.winner_option)
+              : 'Ganador'
+          }
+          imageUrl={proofBet.proof_image_url}
+          onClose={() => setProofBet(null)}
+        />
+      )}
+    </section>
+  )
+}

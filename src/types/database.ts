@@ -276,6 +276,15 @@ export type Database = {
         }
         Returns: Database['public']['Tables']['groups']['Row']
       }
+      get_group_bet_participant_counts: {
+        Args: {
+          p_group_id: string
+        }
+        Returns: {
+          bet_id: string
+          participant_count: number
+        }[]
+      }
     }
     Enums: {
       [_ in never]: never
