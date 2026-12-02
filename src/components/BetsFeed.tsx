@@ -7,32 +7,51 @@ import {
   RefreshCw,
   Trophy,
 } from 'lucide-react'
-import { useGroupBets, useNow } from '../hooks/useGroupBets'
+import { type EnrichedBet, useNow } from '../hooks/useGroupBets'
 import { getOptionLabel } from '../lib/betUtils'
-import type { Bet, BetOption } from '../types/database'
+import type { Bet, BetOption, Wager } from '../types/database'
 import { BetCard } from './BetCard'
 import { EmpirrarModal } from './EmpirrarModal'
 import { ProofImageModal } from './ProofImageModal'
+import { ResolveBetModal } from './ResolveBetModal'
 
 type FeedSubTab = 'activas' | 'resueltas'
 
 interface BetsFeedProps {
-  groupId: string
+  bets: EnrichedBet[]
+  loading: boolean
+  refreshing: boolean
+  error: string | null
   userId: string
   userBalance: number
+  onRefetch: () => Promise<void>
+  onPlaceWager: (
+    betId: string,
+    option: BetOption,
+    amount: number
+  ) => Promise<Wager>
+  onResolveBet: (
+    betId: string,
+    winnerOption: BetOption,
+    proofFile?: File | null
+  ) => Promise<Bet>
   onBalanceChanged: () => Promise<void>
   onGoToCreate?: () => void
 }
 
 export function BetsFeed({
-  groupId,
+  bets,
+  loading,
+  refreshing,
+  error,
   userId,
   userBalance,
+  onRefetch,
+  onPlaceWager,
+  onResolveBet,
   onBalanceChanged,
   onGoToCreate,
 }: BetsFeedProps) {
-  const { bets, loading, refreshing, error, refetch, placeWager } =
-    useGroupBets(groupId, userId)
   const nowMs = useNow(1000)
 
   const [subTab, setSubTab] = useState<FeedSubTab>('activas')
@@ -40,6 +59,7 @@ export function BetsFeed({
     bet: Bet
     initialOption: BetOption
   } | null>(null)
+  const [resolveTargetBet, setResolveTargetBet] = useState<Bet | null>(null)
   const [proofBet, setProofBet] = useState<Bet | null>(null)
 
   // 1. Apuesta diaria más reciente que esté abierta (status = 'open' y no expirada)
@@ -82,7 +102,16 @@ export function BetsFeed({
     option: BetOption,
     amount: number
   ) => {
-    await placeWager(betId, option, amount)
+    await onPlaceWager(betId, option, amount)
+    await onBalanceChanged()
+  }
+
+  const handleConfirmResolve = async (
+    betId: string,
+    winnerOption: BetOption,
+    proofFile: File | null
+  ) => {
+    await onResolveBet(betId, winnerOption, proofFile)
     await onBalanceChanged()
   }
 
@@ -109,7 +138,7 @@ export function BetsFeed({
         </div>
         <button
           type="button"
-          onClick={() => void refetch()}
+          onClick={() => void onRefetch()}
           className="inline-flex items-center gap-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 px-3.5 py-2 text-xs font-bold text-zinc-100 transition-colors"
         >
           <RefreshCw className="w-3.5 h-3.5" />
@@ -131,6 +160,7 @@ export function BetsFeed({
           nowMs={nowMs}
           isFeaturedDaily
           onEmpirrar={handleOpenEmpirrar}
+          onResolve={setResolveTargetBet}
           onViewProof={setProofBet}
         />
       )}
@@ -191,7 +221,7 @@ export function BetsFeed({
 
         <button
           type="button"
-          onClick={() => void refetch()}
+          onClick={() => void onRefetch()}
           disabled={refreshing}
           aria-label="Actualizar apuestas"
           title="Actualizar apuestas"
@@ -248,6 +278,7 @@ export function BetsFeed({
               currentUserId={userId}
               nowMs={nowMs}
               onEmpirrar={handleOpenEmpirrar}
+              onResolve={setResolveTargetBet}
               onViewProof={setProofBet}
             />
           ))}
@@ -262,6 +293,15 @@ export function BetsFeed({
           balance={userBalance}
           onClose={() => setModalState(null)}
           onConfirm={handleConfirmWager}
+        />
+      )}
+
+      {/* Modal Resolver Apuesta */}
+      {resolveTargetBet && (
+        <ResolveBetModal
+          bet={resolveTargetBet}
+          onClose={() => setResolveTargetBet(null)}
+          onConfirm={handleConfirmResolve}
         />
       )}
 

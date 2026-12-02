@@ -6,6 +6,7 @@ import {
   Clock,
   Coins,
   Flame,
+  Gavel,
   Lock,
   Sparkles,
   TrendingDown,
@@ -29,6 +30,7 @@ interface BetCardProps {
   nowMs: number
   isFeaturedDaily?: boolean
   onEmpirrar: (bet: Bet, initialOption?: BetOption) => void
+  onResolve: (bet: Bet) => void
   onViewProof: (bet: Bet) => void
 }
 
@@ -38,6 +40,7 @@ export function BetCard({
   nowMs,
   isFeaturedDaily = false,
   onEmpirrar,
+  onResolve,
   onViewProof,
 }: BetCardProps) {
   const { bet, creatorNickname, wagers, myWager, participantCount } = item
@@ -48,6 +51,11 @@ export function BetCard({
   const isResolved = bet.status === 'resolved'
   const isOpenForWagering = bet.status === 'open' && !countdown.expired
   const isUnlocked = Boolean(myWager) || isResolved
+  const canResolve =
+    !isResolved &&
+    (bet.creator_id === currentUserId ||
+      bet.status === 'closed' ||
+      countdown.expired)
 
   if (isResolved) {
     const winnerOption = bet.winner_option
@@ -616,6 +624,20 @@ export function BetCard({
               })}
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Botón Resolver apuesta (visible si el usuario es el creador o la apuesta ya cerró) */}
+      {canResolve && (
+        <div className="pt-2 border-t border-zinc-800/70">
+          <button
+            type="button"
+            onClick={() => onResolve(bet)}
+            className="w-full py-2.5 px-3.5 rounded-xl bg-amber-400/15 hover:bg-amber-400/20 active:scale-[0.99] border border-amber-400/35 text-xs font-extrabold text-amber-200 flex items-center justify-center gap-2 transition-all"
+          >
+            <Gavel className="w-3.5 h-3.5 text-amber-400" />
+            <span>Resolver apuesta</span>
+          </button>
         </div>
       )}
     </article>

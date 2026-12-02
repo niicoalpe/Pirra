@@ -1,10 +1,12 @@
 import { useState } from 'react'
 import { Flame, Plus, Trophy, Loader2 } from 'lucide-react'
 import { usePirraSession } from './hooks/usePirraSession'
+import { useGroupBets } from './hooks/useGroupBets'
 import { AuthScreen } from './components/AuthScreen'
 import { GroupOnboarding } from './components/GroupOnboarding'
 import { Header } from './components/Header'
 import { BetsFeed } from './components/BetsFeed'
+import { CreateBetForm } from './components/CreateBetForm'
 
 type Tab = 'apuestas' | 'crear' | 'ranking'
 
@@ -32,9 +34,19 @@ export function App() {
   } = usePirraSession()
 
   const [activeTab, setActiveTab] = useState<Tab>('apuestas')
-  const [question, setQuestion] = useState('')
-  const [stake, setStake] = useState(50)
   const [showGroupModal, setShowGroupModal] = useState(false)
+
+  const {
+    bets,
+    activeFreeBetsCount,
+    loading: betsLoading,
+    refreshing: betsRefreshing,
+    error: betsError,
+    refetch: refetchBets,
+    placeWager,
+    createBet,
+    resolveBet,
+  } = useGroupBets(activeMembership?.group.id ?? null, user?.id ?? null)
 
   if (authLoading || (user && groupsLoading && memberships.length === 0)) {
     return (
@@ -79,79 +91,26 @@ export function App() {
         <main className="flex-1 px-4 pt-4 pb-28 space-y-4">
           {activeTab === 'apuestas' && (
             <BetsFeed
-              groupId={activeMembership.group.id}
+              bets={bets}
+              loading={betsLoading}
+              refreshing={betsRefreshing}
+              error={betsError}
               userId={user.id}
               userBalance={activeMembership.member.balance}
+              onRefetch={refetchBets}
+              onPlaceWager={placeWager}
+              onResolveBet={resolveBet}
               onBalanceChanged={refreshMemberships}
               onGoToCreate={() => setActiveTab('crear')}
             />
           )}
 
           {activeTab === 'crear' && (
-            <section className="space-y-4">
-              <div>
-                <h2 className="text-sm font-semibold uppercase tracking-wider text-zinc-400">
-                  Nueva apuesta
-                </h2>
-                <p className="text-xs text-zinc-500 mt-1">
-                  Lanza un reto rápido al grupo y fija el riesgo inicial.
-                </p>
-              </div>
-
-              <form
-                onSubmit={(e) => e.preventDefault()}
-                className="bg-zinc-900/90 border border-zinc-800/80 rounded-2xl p-4 space-y-4"
-              >
-                <div className="space-y-1.5">
-                  <label
-                    htmlFor="bet-question"
-                    className="block text-xs font-semibold text-zinc-300"
-                  >
-                    ¿Qué apostamos?
-                  </label>
-                  <textarea
-                    id="bet-question"
-                    rows={3}
-                    value={question}
-                    onChange={(e) => setQuestion(e.target.value)}
-                    placeholder="Ej: ¿Se pide otra ronda antes de medianoche?"
-                    className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3.5 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-lime-400/60"
-                  />
-                </div>
-
-                <div className="space-y-2">
-                  <span className="block text-xs font-semibold text-zinc-300">
-                    Apuesta inicial (riesgo)
-                  </span>
-                  <div className="grid grid-cols-4 gap-2">
-                    {[10, 25, 50, 100].map((amount) => {
-                      const selected = stake === amount
-                      return (
-                        <button
-                          key={amount}
-                          type="button"
-                          onClick={() => setStake(amount)}
-                          className={`py-2 rounded-xl text-xs font-bold border transition-colors ${
-                            selected
-                              ? 'bg-rose-500/20 border-rose-500 text-rose-300'
-                              : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:border-zinc-700'
-                          }`}
-                        >
-                          {amount} pts
-                        </button>
-                      )
-                    })}
-                  </div>
-                </div>
-
-                <button
-                  type="submit"
-                  className="w-full py-3 rounded-xl bg-lime-400 hover:bg-lime-300 text-zinc-950 font-black text-sm tracking-wide transition-colors shadow-[0_0_24px_rgba(163,230,53,0.25)]"
-                >
-                  Publicar apuesta
-                </button>
-              </form>
-            </section>
+            <CreateBetForm
+              activeFreeBetsCount={activeFreeBetsCount}
+              onCreateBet={createBet}
+              onSuccessRedirect={() => setActiveTab('apuestas')}
+            />
           )}
 
           {activeTab === 'ranking' && (

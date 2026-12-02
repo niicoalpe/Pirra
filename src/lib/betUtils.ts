@@ -175,3 +175,76 @@ export function computeBetStats(
 export function getOptionLabel(bet: Bet, option: BetOption): string {
   return option === 'A' ? bet.option_a : bet.option_b
 }
+
+export interface WeeklyCloseCalculation {
+  closesAt: Date
+  sundayLimit: Date
+  wasClamped: boolean
+  isWeekClosed: boolean
+}
+
+/**
+ * Devuelve el domingo actual de la semana (lunes-domingo) a las 23:59.
+ */
+export function getCurrentWeekSundayLimit(nowMs: number = Date.now()): Date {
+  const limit = new Date(nowMs)
+  const daysUntilSunday = (7 - limit.getDay()) % 7
+  limit.setDate(limit.getDate() + daysUntilSunday)
+  limit.setHours(23, 59, 59, 0)
+  return limit
+}
+
+/**
+ * Calcula la fecha de cierre para una duración en horas, ajustándola
+ * automáticamente al domingo actual a las 23:59 si se supera el límite semanal.
+ */
+export function computeClosesAtForDuration(
+  durationHours: number,
+  nowMs: number = Date.now()
+): WeeklyCloseCalculation {
+  const sundayLimit = getCurrentWeekSundayLimit(nowMs)
+  const rawClosesAt = new Date(nowMs + durationHours * 60 * 60 * 1000)
+  const wasClamped = rawClosesAt.getTime() > sundayLimit.getTime()
+  const closesAt = wasClamped ? sundayLimit : rawClosesAt
+  const isWeekClosed = closesAt.getTime() <= nowMs
+
+  return {
+    closesAt,
+    sundayLimit,
+    wasClamped,
+    isWeekClosed,
+  }
+}
+
+export function formatClosesAtLabel(
+  closesAt: Date,
+  nowMs: number = Date.now()
+): string {
+  const now = new Date(nowMs)
+  const timeStr = closesAt.toLocaleTimeString('es-ES', {
+    hour: '2-digit',
+    minute: '2-digit',
+  })
+
+  const startOfToday = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate()
+  ).getTime()
+  const startOfTarget = new Date(
+    closesAt.getFullYear(),
+    closesAt.getMonth(),
+    closesAt.getDate()
+  ).getTime()
+  const diffDays = Math.round((startOfTarget - startOfToday) / 86400000)
+
+  if (diffDays === 0) {
+    return `hoy a las ${timeStr}`
+  }
+  if (diffDays === 1) {
+    return `mañana a las ${timeStr}`
+  }
+
+  const weekday = closesAt.toLocaleDateString('es-ES', { weekday: 'long' })
+  return `${weekday} a las ${timeStr}`
+}

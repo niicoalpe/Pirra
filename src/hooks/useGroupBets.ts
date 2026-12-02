@@ -1,6 +1,15 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { compressProofImage } from '../lib/imageUtils'
 import { supabase } from '../lib/supabase'
 import type { Bet, BetOption, GroupMember, Wager } from '../types/database'
+
+export interface CreateBetInput {
+  title: string
+  optionA: string
+  optionB: string
+  closesAt: string
+  isDaily: boolean
+}
 
 export interface WagerWithMember extends Wager {
   nickname: string
@@ -179,12 +188,113 @@ export function useGroupBets(groupId: string | null, userId: string | null) {
     [refetch]
   )
 
+  const createBet = useCallback(
+    async (input: CreateBetInput): Promise<Bet> => {
+      if (!groupId) {
+        throw new Error('No hay ningún grupo activo seleccionado')
+      }
+
+      const { data, error: rpcError } = await supabase.rpc('create_bet', {
+        p_group_id: groupId,
+        p_title: input.title.trim(),
+        p_option_a: input.optionA.trim(),
+        p_option_b: input.optionB.trim(),
+        p_closes_at: input.closesAt,
+        p_is_daily: input.isDaily,
+      })
+
+      if (rpcError) {
+        throw new Error(rpcError.message)
+      }
+
+      await refetch()
+      return data as Bet
+    },
+    [groupId, refetch]
+  )
+
+  const resolveBet = useCallback(
+    async (
+      betId: string,
+      winnerOption: BetOption,
+      proofFile?: File | null
+    ): Promise<Bet> => {
+      let uploadedPath: string | null = null
+      let proofUrl: string | null = null
+
+      if (proofFile) {
+        const compressed = await compressProofImage(proofFile, 1080, 0.82)
+        const folder = groupId ?? 'group'
+        const suffix = Math.random().toString(36).slice(2, 8)
+        uploadedPath = `${folder}/${betId}/${Date.now()}-${suffix}.${compressed.extension}`
+
+        const { error: uploadError } = await supabase.storage
+          .from('bet-proofs')
+          .upload(uploadedPath, compressed.blob, {
+            contentType: compressed.contentType,
+            cacheControl: '3600',
+            upsert: false,
+          })
+
+        if (uploadError) {
+          throw new Error(
+            `Error al subir la foto de prueba: ${uploadError.message}`
+          )
+        }
+
+        const { data: publicUrlData } = supabase.storage
+          .from('bet-proofs')
+          .getPublicUrl(uploadedPath)
+
+        proofUrl = publicUrlData.publicUrl
+      }
+
+      const { data, error: rpcError } = await supabase.rpc('resolve_bet', {
+        p_bet_id: betId,
+        p_winner_option: winnerOption,
+        p_proof_url: proofUrl,
+      })
+
+      if (rpcError) {
+        if (uploadedPath) {
+          await supabase.storage
+            .from('bet-proofs')
+            .remove([uploadedPath])
+            .catch(() => undefined)
+        }
+        throw new Error(rpcError.message)
+      }
+
+      await refetch()
+      return data as Bet
+    },
+    [groupId, refetch]
+  )
+
+  const currentBets = useMemo(
+    () => (currentKey ? bets : []),
+    [currentKey, bets]
+  )
+
+  const activeFreeBetsCount = useMemo(() => {
+    if (!userId) return 0
+    return currentBets.filter(
+      (item) =>
+        item.bet.creator_id === userId &&
+        item.bet.status === 'open' &&
+        !item.bet.is_daily
+    ).length
+  }, [currentBets, userId])
+
   return {
-    bets: currentKey ? bets : [],
+    bets: currentBets,
+    activeFreeBetsCount,
     loading,
     refreshing,
     error,
     refetch,
     placeWager,
+    createBet,
+    resolveBet,
   }
 }
