@@ -1,5 +1,9 @@
 import { useState } from 'react'
-import { Flame, Plus, Trophy, TrendingUp, AlertTriangle, Users } from 'lucide-react'
+import { Flame, Plus, Trophy, AlertTriangle, Users, Loader2 } from 'lucide-react'
+import { usePirraSession } from './hooks/usePirraSession'
+import { AuthScreen } from './components/AuthScreen'
+import { GroupOnboarding } from './components/GroupOnboarding'
+import { Header } from './components/Header'
 
 type Tab = 'apuestas' | 'crear' | 'ranking'
 
@@ -61,32 +65,63 @@ const SAMPLE_RANKING = [
 ]
 
 export function App() {
+  const {
+    user,
+    authLoading,
+    groupsLoading,
+    memberships,
+    activeMembership,
+    pendingJoinCode,
+    selectGroup,
+    createGroup,
+    joinGroup,
+    dismissPendingJoin,
+    signOut,
+  } = usePirraSession()
+
   const [activeTab, setActiveTab] = useState<Tab>('apuestas')
   const [question, setQuestion] = useState('')
   const [stake, setStake] = useState(50)
+  const [showGroupModal, setShowGroupModal] = useState(false)
+
+  if (authLoading || (user && groupsLoading && memberships.length === 0)) {
+    return (
+      <div className="min-h-dvh bg-zinc-950 text-zinc-100 flex flex-col items-center justify-center gap-3">
+        <div className="w-12 h-12 rounded-2xl bg-lime-400 text-zinc-950 font-black text-2xl flex items-center justify-center shadow-[0_0_24px_rgba(163,230,53,0.35)]">
+          P
+        </div>
+        <Loader2 className="w-5 h-5 text-lime-400 animate-spin" />
+      </div>
+    )
+  }
+
+  if (!user) {
+    return <AuthScreen pendingJoinCode={pendingJoinCode} />
+  }
+
+  if (!activeMembership) {
+    return (
+      <GroupOnboarding
+        initialInviteCode={pendingJoinCode}
+        userEmail={user.email}
+        onCreateGroup={createGroup}
+        onJoinGroup={joinGroup}
+        onSignOut={signOut}
+      />
+    )
+  }
 
   return (
     <div className="min-h-dvh bg-zinc-950 text-zinc-100">
       <div className="max-w-md mx-auto min-h-dvh flex flex-col relative border-x border-zinc-900/80 bg-zinc-950">
         {/* Cabecera */}
-        <header className="sticky top-0 z-20 backdrop-blur-xl bg-zinc-950/85 border-b border-zinc-800/80 px-4 py-3.5 flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-xl bg-lime-400 text-zinc-950 font-black text-lg flex items-center justify-center shadow-[0_0_20px_rgba(163,230,53,0.35)]">
-              P
-            </div>
-            <div className="flex items-baseline gap-1.5">
-              <h1 className="text-lg font-black tracking-wider text-zinc-50">
-                PIRRA
-              </h1>
-              <span className="w-2 h-2 rounded-full bg-rose-500 shadow-[0_0_10px_rgba(244,63,94,0.8)]" />
-            </div>
-          </div>
-
-          <div className="flex items-center gap-1.5 rounded-full bg-zinc-900 border border-zinc-800 px-3 py-1 text-xs font-semibold">
-            <TrendingUp className="w-3.5 h-3.5 text-lime-400" />
-            <span className="text-lime-400">1.250 pts</span>
-          </div>
-        </header>
+        <Header
+          activeMembership={activeMembership}
+          memberships={memberships}
+          onSelectGroup={selectGroup}
+          onOpenGroupModal={() => setShowGroupModal(true)}
+          onSignOut={signOut}
+        />
 
         {/* Contenido principal */}
         <main className="flex-1 px-4 pt-4 pb-28 space-y-4">
@@ -347,6 +382,19 @@ export function App() {
           </div>
         </nav>
       </div>
+
+      {(showGroupModal || pendingJoinCode) && (
+        <GroupOnboarding
+          isModal
+          initialInviteCode={pendingJoinCode}
+          onCreateGroup={createGroup}
+          onJoinGroup={joinGroup}
+          onClose={() => {
+            setShowGroupModal(false)
+            dismissPendingJoin()
+          }}
+        />
+      )}
     </div>
   )
 }

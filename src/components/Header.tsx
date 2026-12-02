@@ -1,0 +1,213 @@
+import { useEffect, useRef, useState } from 'react'
+import {
+  Check,
+  ChevronDown,
+  Coins,
+  Copy,
+  LogOut,
+  Plus,
+} from 'lucide-react'
+import type { GroupMembership } from '../hooks/usePirraSession'
+
+interface HeaderProps {
+  activeMembership: GroupMembership
+  memberships: GroupMembership[]
+  onSelectGroup: (groupId: string) => void
+  onOpenGroupModal: () => void
+  onSignOut: () => Promise<void>
+}
+
+export function Header({
+  activeMembership,
+  memberships,
+  onSelectGroup,
+  onOpenGroupModal,
+  onSignOut,
+}: HeaderProps) {
+  const [copied, setCopied] = useState(false)
+  const [menuOpen, setMenuOpen] = useState(false)
+  const menuRef = useRef<HTMLDivElement>(null)
+  const copyTimeoutRef = useRef<number | null>(null)
+
+  const { group, member } = activeMembership
+
+  useEffect(() => {
+    if (!menuOpen) return
+    const handleOutsideClick = (event: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
+        setMenuOpen(false)
+      }
+    }
+    document.addEventListener('mousedown', handleOutsideClick)
+    return () => document.removeEventListener('mousedown', handleOutsideClick)
+  }, [menuOpen])
+
+  useEffect(() => {
+    return () => {
+      if (copyTimeoutRef.current !== null) {
+        window.clearTimeout(copyTimeoutRef.current)
+      }
+    }
+  }, [])
+
+  const handleCopyInvite = async () => {
+    const inviteUrl = `${window.location.origin}/?join=${group.invite_code}`
+    try {
+      await navigator.clipboard.writeText(inviteUrl)
+    } catch {
+      const textarea = document.createElement('textarea')
+      textarea.value = inviteUrl
+      textarea.style.position = 'fixed'
+      textarea.style.opacity = '0'
+      document.body.appendChild(textarea)
+      textarea.select()
+      document.execCommand('copy')
+      document.body.removeChild(textarea)
+    }
+
+    setCopied(true)
+    if (copyTimeoutRef.current !== null) {
+      window.clearTimeout(copyTimeoutRef.current)
+    }
+    copyTimeoutRef.current = window.setTimeout(() => {
+      setCopied(false)
+    }, 2000)
+  }
+
+  return (
+    <header className="sticky top-0 z-20 backdrop-blur-xl bg-zinc-950/85 border-b border-zinc-800/80 px-4 py-3 flex items-center justify-between gap-2">
+      {/* Izquierda: Logo + selector de grupo */}
+      <div className="relative min-w-0" ref={menuRef}>
+        <button
+          type="button"
+          onClick={() => setMenuOpen((prev) => !prev)}
+          aria-expanded={menuOpen}
+          className="flex items-center gap-2.5 min-w-0 rounded-xl pr-2 py-0.5 hover:bg-zinc-900/80 transition-colors"
+        >
+          <div className="w-8 h-8 rounded-xl bg-lime-400 text-zinc-950 font-black text-lg flex items-center justify-center shrink-0 shadow-[0_0_20px_rgba(163,230,53,0.35)]">
+            P
+          </div>
+          <div className="min-w-0 text-left">
+            <div className="flex items-center gap-1">
+              <span className="text-sm font-black tracking-tight text-zinc-50 truncate max-w-[130px]">
+                {group.name}
+              </span>
+              <ChevronDown
+                className={`w-3.5 h-3.5 text-zinc-400 shrink-0 transition-transform ${
+                  menuOpen ? 'rotate-180' : ''
+                }`}
+              />
+            </div>
+            <p className="text-[11px] text-zinc-500 truncate leading-none mt-0.5">
+              @{member.nickname}
+            </p>
+          </div>
+        </button>
+
+        {menuOpen && (
+          <div className="absolute left-0 mt-2 w-64 rounded-2xl bg-zinc-900 border border-zinc-800 shadow-2xl shadow-black/70 p-2 space-y-1 z-40">
+            <p className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-zinc-500">
+              Tus grupos ({memberships.length})
+            </p>
+
+            <div className="max-h-56 overflow-y-auto space-y-0.5">
+              {memberships.map((m) => {
+                const isActive = m.group.id === group.id
+                return (
+                  <button
+                    key={m.group.id}
+                    type="button"
+                    onClick={() => {
+                      onSelectGroup(m.group.id)
+                      setMenuOpen(false)
+                    }}
+                    className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl text-left transition-colors ${
+                      isActive
+                        ? 'bg-lime-400/15 text-lime-300'
+                        : 'text-zinc-200 hover:bg-zinc-800/80'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold truncate">
+                        {m.group.name}
+                      </p>
+                      <p className="text-[11px] text-zinc-500 truncate">
+                        @{m.member.nickname} ·{' '}
+                        {m.member.balance.toLocaleString('es-ES')} monedas
+                      </p>
+                    </div>
+                    {isActive && (
+                      <Check className="w-4 h-4 text-lime-400 shrink-0" />
+                    )}
+                  </button>
+                )
+              })}
+            </div>
+
+            <div className="border-t border-zinc-800 pt-1 mt-1 space-y-0.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false)
+                  onOpenGroupModal()
+                }}
+                className="w-full flex items-center gap-2 px-2.5 py-2 rounded-xl text-xs font-semibold text-zinc-200 hover:bg-zinc-800/80 transition-colors"
+              >
+                <Plus className="w-3.5 h-3.5 text-lime-400" />
+                <span>Crear o unirse a grupo</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false)
+                  void onSignOut()
+                }}
+                className="w-full flex items-center gap-2 px-2.5 py-2 rounded-xl text-xs font-semibold text-rose-400 hover:bg-rose-500/10 transition-colors"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>Cerrar sesión</span>
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Derecha: Botón copiar invitación + saldo */}
+      <div className="flex items-center gap-2 shrink-0">
+        <button
+          type="button"
+          onClick={() => void handleCopyInvite()}
+          title={`Copiar enlace de invitación (${group.invite_code})`}
+          className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold transition-all ${
+            copied
+              ? 'bg-lime-400/15 border-lime-400/50 text-lime-300'
+              : 'bg-zinc-900 hover:bg-zinc-800 border-zinc-800 text-zinc-300'
+          }`}
+        >
+          {copied ? (
+            <>
+              <Check className="w-3.5 h-3.5 text-lime-400" />
+              <span>Copiado</span>
+            </>
+          ) : (
+            <>
+              <Copy className="w-3.5 h-3.5 text-zinc-400" />
+              <span>Invitar</span>
+            </>
+          )}
+        </button>
+
+        <div
+          title="Tu saldo actual"
+          className="flex items-center gap-1.5 rounded-full bg-zinc-900 border border-zinc-800 px-3 py-1 text-xs font-bold"
+        >
+          <Coins className="w-3.5 h-3.5 text-lime-400" />
+          <span className="text-lime-400">
+            {member.balance.toLocaleString('es-ES')}
+          </span>
+        </div>
+      </div>
+    </header>
+  )
+}

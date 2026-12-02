@@ -1,0 +1,275 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { Session, User } from '@supabase/supabase-js'
+import { supabase } from '../lib/supabase'
+import type { Group, GroupMember } from '../types/database'
+
+const ACTIVE_GROUP_STORAGE_KEY = 'pirra_active_group_id'
+
+export interface GroupMembership {
+  member: GroupMember
+  group: Group
+}
+
+interface RawMembershipRow extends GroupMember {
+  groups: Group | null
+}
+
+function readJoinCodeFromUrl(): string | null {
+  if (typeof window === 'undefined') return null
+  const params = new URLSearchParams(window.location.search)
+  const raw = params.get('join')
+  if (!raw) return null
+  const normalized = raw.trim().toUpperCase()
+  return normalized.length > 0 ? normalized : null
+}
+
+function clearJoinCodeFromUrl(): void {
+  if (typeof window === 'undefined') return
+  const url = new URL(window.location.href)
+  if (!url.searchParams.has('join')) return
+  url.searchParams.delete('join')
+  const next = `${url.pathname}${url.search}${url.hash}`
+  window.history.replaceState({}, '', next)
+}
+
+function readStoredActiveGroupId(): string | null {
+  try {
+    return localStorage.getItem(ACTIVE_GROUP_STORAGE_KEY)
+  } catch {
+    return null
+  }
+}
+
+function writeStoredActiveGroupId(groupId: string | null): void {
+  try {
+    if (groupId) {
+      localStorage.setItem(ACTIVE_GROUP_STORAGE_KEY, groupId)
+    } else {
+      localStorage.removeItem(ACTIVE_GROUP_STORAGE_KEY)
+    }
+  } catch {
+    // Ignore storage errors (e.g. private browsing)
+  }
+}
+
+export function usePirraSession() {
+  const [session, setSession] = useState<Session | null>(null)
+  const [authLoading, setAuthLoading] = useState(true)
+  const [groupsLoading, setGroupsLoading] = useState(false)
+  const [memberships, setMemberships] = useState<GroupMembership[]>([])
+  const [activeGroupId, setActiveGroupId] = useState<string | null>(() =>
+    readStoredActiveGroupId()
+  )
+  const [pendingJoinCode, setPendingJoinCode] = useState<string | null>(() =>
+    readJoinCodeFromUrl()
+  )
+
+  const checkedWeekForGroupRef = useRef<string | null>(null)
+
+  const user: User | null = session?.user ?? null
+
+  const fetchMemberships = useCallback(async (userId: string) => {
+    setGroupsLoading(true)
+    try {
+      const { data, error } = await supabase
+        .from('group_members')
+        .select('*, groups(*)')
+        .eq('user_id', userId)
+
+      if (error) {
+        console.error('Error cargando grupos:', error.message)
+        return []
+      }
+
+      const rows = (data ?? []) as RawMembershipRow[]
+      const valid: GroupMembership[] = rows
+        .filter((row): row is RawMembershipRow & { groups: Group } => Boolean(row.groups))
+        .map((row) => ({
+          member: {
+            id: row.id,
+            group_id: row.group_id,
+            user_id: row.user_id,
+            nickname: row.nickname,
+            balance: row.balance,
+            last_rescue_at: row.last_rescue_at,
+          },
+          group: row.groups,
+        }))
+
+      setMemberships(valid)
+
+      const currentJoinCode = readJoinCodeFromUrl()
+      const invitedMatch = currentJoinCode
+        ? valid.find((m) => m.group.invite_code.toUpperCase() === currentJoinCode)
+        : undefined
+
+      if (invitedMatch) {
+        writeStoredActiveGroupId(invitedMatch.group.id)
+        setActiveGroupId(invitedMatch.group.id)
+        setPendingJoinCode(null)
+        clearJoinCodeFromUrl()
+      } else {
+        setActiveGroupId((prevId) => {
+          const storedId = prevId ?? readStoredActiveGroupId()
+          const stillMember = storedId && valid.some((m) => m.group.id === storedId)
+          const nextId = stillMember ? storedId : (valid[0]?.group.id ?? null)
+          writeStoredActiveGroupId(nextId)
+          return nextId
+        })
+      }
+
+      return valid
+    } finally {
+      setGroupsLoading(false)
+    }
+  }, [])
+
+  // Bootstrap auth session and subscribe to auth changes
+  useEffect(() => {
+    let mounted = true
+
+    supabase.auth.getSession().then(({ data }) => {
+      if (!mounted) return
+      setSession(data.session)
+      setAuthLoading(false)
+      if (data.session?.user) {
+        void fetchMemberships(data.session.user.id)
+      }
+    })
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+      if (!mounted) return
+      setSession(nextSession)
+      setAuthLoading(false)
+
+      if (nextSession?.user) {
+        void fetchMemberships(nextSession.user.id)
+      } else {
+        setMemberships([])
+        setActiveGroupId(null)
+        checkedWeekForGroupRef.current = null
+      }
+    })
+
+    return () => {
+      mounted = false
+      subscription.unsubscribe()
+    }
+  }, [fetchMemberships])
+
+  // Silently check and reset weekly season when active group loads
+  useEffect(() => {
+    if (!activeGroupId || !user) return
+    if (checkedWeekForGroupRef.current === activeGroupId) return
+    checkedWeekForGroupRef.current = activeGroupId
+
+    let cancelled = false
+    supabase
+      .rpc('check_and_reset_week', { p_group_id: activeGroupId })
+      .then(({ data: didReset, error }) => {
+        if (cancelled) return
+        if (error) {
+          console.warn('No se pudo comprobar el reinicio semanal:', error.message)
+          return
+        }
+        if (didReset) {
+          void fetchMemberships(user.id)
+        }
+      })
+
+    return () => {
+      cancelled = true
+    }
+  }, [activeGroupId, user, fetchMemberships])
+
+  const selectGroup = useCallback((groupId: string) => {
+    checkedWeekForGroupRef.current = null
+    setActiveGroupId(groupId)
+    writeStoredActiveGroupId(groupId)
+  }, [])
+
+  const createGroup = useCallback(
+    async (name: string, nickname: string): Promise<Group> => {
+      if (!user) throw new Error('Debes iniciar sesión primero')
+
+      const { data, error } = await supabase.rpc('create_group_with_member', {
+        p_name: name.trim(),
+        p_nickname: nickname.trim(),
+      })
+
+      if (error) throw new Error(error.message)
+
+      const createdGroup = data as Group
+      writeStoredActiveGroupId(createdGroup.id)
+      setActiveGroupId(createdGroup.id)
+      checkedWeekForGroupRef.current = null
+      await fetchMemberships(user.id)
+      return createdGroup
+    },
+    [user, fetchMemberships]
+  )
+
+  const joinGroup = useCallback(
+    async (inviteCode: string, nickname: string): Promise<Group> => {
+      if (!user) throw new Error('Debes iniciar sesión primero')
+
+      const { data, error } = await supabase.rpc('join_group_by_code', {
+        p_invite_code: inviteCode.trim().toUpperCase(),
+        p_nickname: nickname.trim(),
+      })
+
+      if (error) throw new Error(error.message)
+
+      const joinedGroup = data as Group
+      writeStoredActiveGroupId(joinedGroup.id)
+      setActiveGroupId(joinedGroup.id)
+      checkedWeekForGroupRef.current = null
+      setPendingJoinCode(null)
+      clearJoinCodeFromUrl()
+      await fetchMemberships(user.id)
+      return joinedGroup
+    },
+    [user, fetchMemberships]
+  )
+
+  const dismissPendingJoin = useCallback(() => {
+    setPendingJoinCode(null)
+    clearJoinCodeFromUrl()
+  }, [])
+
+  const signOut = useCallback(async () => {
+    await supabase.auth.signOut()
+    writeStoredActiveGroupId(null)
+    setActiveGroupId(null)
+    setMemberships([])
+    checkedWeekForGroupRef.current = null
+  }, [])
+
+  const refreshMemberships = useCallback(async () => {
+    if (!user) return
+    await fetchMemberships(user.id)
+  }, [user, fetchMemberships])
+
+  const activeMembership = useMemo(
+    () => memberships.find((m) => m.group.id === activeGroupId) ?? memberships[0] ?? null,
+    [memberships, activeGroupId]
+  )
+
+  return {
+    session,
+    user,
+    authLoading,
+    groupsLoading,
+    memberships,
+    activeMembership,
+    pendingJoinCode,
+    selectGroup,
+    createGroup,
+    joinGroup,
+    dismissPendingJoin,
+    signOut,
+    refreshMemberships,
+  }
+}
