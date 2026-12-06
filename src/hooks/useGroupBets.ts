@@ -1,7 +1,14 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { compressProofImage } from '../lib/imageUtils'
 import { supabase } from '../lib/supabase'
-import type { Bet, BetOption, GroupMember, Wager } from '../types/database'
+import type {
+  Bet,
+  BetOption,
+  BetReaction,
+  GroupMember,
+  ReactionEmoji,
+  Wager,
+} from '../types/database'
 
 export interface CreateBetInput {
   title: string
@@ -21,6 +28,7 @@ export interface EnrichedBet {
   wagers: WagerWithMember[]
   myWager: WagerWithMember | null
   participantCount: number
+  reactions: BetReaction[]
 }
 
 export function useNow(intervalMs = 1000): number {
@@ -75,21 +83,34 @@ async function queryGroupBets(
   }
 
   const betIds = rawBets.map((b) => b.id)
+  const resolvedBetIds = rawBets
+    .filter((b) => b.status === 'resolved')
+    .map((b) => b.id)
   const wagersByBetId = new Map<string, WagerWithMember[]>()
+  const reactionsByBetId = new Map<string, BetReaction[]>()
 
   if (betIds.length > 0) {
-    const { data: rawWagers, error: wagersError } = await supabase
-      .from('wagers')
-      .select('*')
-      .in('bet_id', betIds)
-      .order('amount', { ascending: false })
-      .order('created_at', { ascending: true })
+    const [wagersResult, reactionsResult] = await Promise.all([
+      supabase
+        .from('wagers')
+        .select('*')
+        .in('bet_id', betIds)
+        .order('amount', { ascending: false })
+        .order('created_at', { ascending: true }),
+      resolvedBetIds.length > 0
+        ? supabase
+            .from('bet_reactions')
+            .select('*')
+            .in('bet_id', resolvedBetIds)
+            .order('created_at', { ascending: true })
+        : Promise.resolve({ data: [] as BetReaction[], error: null }),
+    ])
 
-    if (wagersError) {
-      throw new Error(wagersError.message)
+    if (wagersResult.error) {
+      throw new Error(wagersResult.error.message)
     }
 
-    for (const w of (rawWagers ?? []) as Wager[]) {
+    for (const w of (wagersResult.data ?? []) as Wager[]) {
       const enrichedWager: WagerWithMember = {
         ...w,
         nickname: memberByUserId.get(w.user_id)?.nickname ?? 'Colega',
@@ -99,6 +120,17 @@ async function queryGroupBets(
         list.push(enrichedWager)
       } else {
         wagersByBetId.set(w.bet_id, [enrichedWager])
+      }
+    }
+
+    if (!reactionsResult.error && Array.isArray(reactionsResult.data)) {
+      for (const r of reactionsResult.data as BetReaction[]) {
+        const list = reactionsByBetId.get(r.bet_id)
+        if (list) {
+          list.push(r)
+        } else {
+          reactionsByBetId.set(r.bet_id, [r])
+        }
       }
     }
   }
@@ -115,15 +147,24 @@ async function queryGroupBets(
       wagers: betWagers,
       myWager,
       participantCount,
+      reactions: reactionsByBetId.get(bet.id) ?? [],
     }
   })
 }
+
+let realtimeChannelSeq = 0
 
 export function useGroupBets(groupId: string | null, userId: string | null) {
   const [bets, setBets] = useState<EnrichedBet[]>([])
   const [loadedKey, setLoadedKey] = useState<string | null>(null)
   const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState<string | null>(null)
+
+  const betsRef = useRef<EnrichedBet[]>(bets)
+  useEffect(() => {
+    betsRef.current = bets
+  }, [bets])
+  const pendingReactionKeysRef = useRef<Set<string>>(new Set())
 
   const currentKey = groupId && userId ? `${groupId}:${userId}` : null
   const loading = Boolean(currentKey && loadedKey !== currentKey)
@@ -132,24 +173,83 @@ export function useGroupBets(groupId: string | null, userId: string | null) {
     if (!groupId || !userId || !currentKey) return
 
     let cancelled = false
+    let latestRequestId = 0
+    let refreshTimer: number | null = null
 
-    queryGroupBets(groupId, userId)
-      .then((data) => {
-        if (cancelled) return
-        setBets(data)
-        setError(null)
-        setLoadedKey(currentKey)
-      })
-      .catch((err: unknown) => {
-        if (cancelled) return
-        setError(
-          err instanceof Error ? err.message : 'No se pudieron cargar las apuestas'
-        )
-        setLoadedKey(currentKey)
-      })
+    const fetchBets = (silent: boolean) => {
+      const requestId = ++latestRequestId
+
+      queryGroupBets(groupId, userId)
+        .then((data) => {
+          if (cancelled || requestId !== latestRequestId) return
+          setBets(data)
+          setError(null)
+          setLoadedKey(currentKey)
+        })
+        .catch((err: unknown) => {
+          if (cancelled || requestId !== latestRequestId) return
+          if (!silent) {
+            setError(
+              err instanceof Error
+                ? err.message
+                : 'No se pudieron cargar las apuestas'
+            )
+            setLoadedKey(currentKey)
+          }
+        })
+    }
+
+    const scheduleRealtimeRefresh = () => {
+      if (cancelled) return
+      if (refreshTimer !== null) {
+        window.clearTimeout(refreshTimer)
+      }
+      refreshTimer = window.setTimeout(() => {
+        refreshTimer = null
+        fetchBets(true)
+      }, 150)
+    }
+
+    fetchBets(false)
+
+    const channel = supabase
+      .channel(`group-bets:${groupId}:${++realtimeChannelSeq}`)
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'bets',
+          filter: `group_id=eq.${groupId}`,
+        },
+        scheduleRealtimeRefresh
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'wagers',
+        },
+        scheduleRealtimeRefresh
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'bet_reactions',
+        },
+        scheduleRealtimeRefresh
+      )
+      .subscribe()
 
     return () => {
       cancelled = true
+      if (refreshTimer !== null) {
+        window.clearTimeout(refreshTimer)
+      }
+      void supabase.removeChannel(channel)
     }
   }, [groupId, userId, currentKey])
 
@@ -271,6 +371,147 @@ export function useGroupBets(groupId: string | null, userId: string | null) {
     [groupId, refetch]
   )
 
+  const toggleReaction = useCallback(
+    async (betId: string, emoji: ReactionEmoji): Promise<void> => {
+      if (!userId) return
+
+      const pendingKey = `${betId}:${emoji}`
+      if (pendingReactionKeysRef.current.has(pendingKey)) return
+
+      const targetBet = betsRef.current.find((item) => item.bet.id === betId)
+      if (!targetBet) return
+
+      const existing =
+        targetBet.reactions.find(
+          (r) => r.user_id === userId && r.emoji === emoji
+        ) ?? null
+
+      pendingReactionKeysRef.current.add(pendingKey)
+
+      if (existing) {
+        // Optimistic delete
+        setBets((prev) =>
+          prev.map((item) =>
+            item.bet.id !== betId
+              ? item
+              : {
+                  ...item,
+                  reactions: item.reactions.filter(
+                    (r) => !(r.user_id === userId && r.emoji === emoji)
+                  ),
+                }
+          )
+        )
+
+        try {
+          const { error: deleteError } = await supabase
+            .from('bet_reactions')
+            .delete()
+            .eq('bet_id', betId)
+            .eq('user_id', userId)
+            .eq('emoji', emoji)
+
+          if (deleteError) {
+            throw deleteError
+          }
+        } catch {
+          // Revert optimistic delete
+          setBets((prev) =>
+            prev.map((item) => {
+              if (item.bet.id !== betId) return item
+              const alreadyPresent = item.reactions.some(
+                (r) => r.user_id === userId && r.emoji === emoji
+              )
+              if (alreadyPresent) return item
+              return {
+                ...item,
+                reactions: [...item.reactions, existing],
+              }
+            })
+          )
+        } finally {
+          pendingReactionKeysRef.current.delete(pendingKey)
+        }
+      } else {
+        // Optimistic insert
+        const optimisticId = `optimistic-${betId}-${emoji}-${Date.now()}`
+        const optimisticReaction: BetReaction = {
+          id: optimisticId,
+          bet_id: betId,
+          user_id: userId,
+          emoji,
+          created_at: new Date().toISOString(),
+        }
+
+        setBets((prev) =>
+          prev.map((item) => {
+            if (item.bet.id !== betId) return item
+            const alreadyPresent = item.reactions.some(
+              (r) => r.user_id === userId && r.emoji === emoji
+            )
+            if (alreadyPresent) return item
+            return {
+              ...item,
+              reactions: [...item.reactions, optimisticReaction],
+            }
+          })
+        )
+
+        try {
+          const { data, error: insertError } = await supabase
+            .from('bet_reactions')
+            .insert({
+              bet_id: betId,
+              user_id: userId,
+              emoji,
+            })
+            .select()
+            .single()
+
+          if (insertError) {
+            if (insertError.code !== '23505') {
+              throw insertError
+            }
+            return
+          }
+
+          if (data) {
+            const inserted = data as BetReaction
+            setBets((prev) =>
+              prev.map((item) =>
+                item.bet.id !== betId
+                  ? item
+                  : {
+                      ...item,
+                      reactions: item.reactions.map((r) =>
+                        r.id === optimisticId ? inserted : r
+                      ),
+                    }
+              )
+            )
+          }
+        } catch {
+          // Revert optimistic insert
+          setBets((prev) =>
+            prev.map((item) =>
+              item.bet.id !== betId
+                ? item
+                : {
+                    ...item,
+                    reactions: item.reactions.filter(
+                      (r) => r.id !== optimisticId
+                    ),
+                  }
+            )
+          )
+        } finally {
+          pendingReactionKeysRef.current.delete(pendingKey)
+        }
+      }
+    },
+    [userId]
+  )
+
   const currentBets = useMemo(
     () => (currentKey ? bets : []),
     [currentKey, bets]
@@ -296,5 +537,6 @@ export function useGroupBets(groupId: string | null, userId: string | null) {
     placeWager,
     createBet,
     resolveBet,
+    toggleReaction,
   }
 }

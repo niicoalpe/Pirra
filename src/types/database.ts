@@ -8,6 +8,14 @@ export type Json =
 
 export type BetStatus = 'open' | 'closed' | 'resolved'
 export type BetOption = 'A' | 'B'
+export type ReactionEmoji = '🔥' | '😂' | '💀' | '🤡'
+
+export const REACTION_EMOJIS: readonly ReactionEmoji[] = [
+  '🔥',
+  '😂',
+  '💀',
+  '🤡',
+] as const
 
 export type Database = {
   public: {
@@ -19,6 +27,7 @@ export type Database = {
           invite_code: string
           created_by: string
           current_week_start: string
+          weekly_stake: string
           created_at: string
         }
         Insert: {
@@ -27,6 +36,7 @@ export type Database = {
           invite_code?: string
           created_by: string
           current_week_start?: string
+          weekly_stake?: string
           created_at?: string
         }
         Update: {
@@ -35,6 +45,7 @@ export type Database = {
           invite_code?: string
           created_by?: string
           current_week_start?: string
+          weekly_stake?: string
           created_at?: string
         }
         Relationships: []
@@ -165,6 +176,38 @@ export type Database = {
           },
         ]
       }
+      bet_reactions: {
+        Row: {
+          id: string
+          bet_id: string
+          user_id: string
+          emoji: ReactionEmoji
+          created_at: string
+        }
+        Insert: {
+          id?: string
+          bet_id: string
+          user_id: string
+          emoji: ReactionEmoji
+          created_at?: string
+        }
+        Update: {
+          id?: string
+          bet_id?: string
+          user_id?: string
+          emoji?: ReactionEmoji
+          created_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: 'bet_reactions_bet_id_fkey'
+            columns: ['bet_id']
+            isOneToOne: false
+            referencedRelation: 'bets'
+            referencedColumns: ['id']
+          },
+        ]
+      }
       weekly_history: {
         Row: {
           id: string
@@ -205,6 +248,33 @@ export type Database = {
             referencedColumns: ['id']
           },
         ]
+      }
+      push_subscriptions: {
+        Row: {
+          id: string
+          user_id: string
+          endpoint: string
+          p256dh: string
+          auth: string
+          created_at: string
+        }
+        Insert: {
+          id?: string
+          user_id: string
+          endpoint: string
+          p256dh: string
+          auth: string
+          created_at?: string
+        }
+        Update: {
+          id?: string
+          user_id?: string
+          endpoint?: string
+          p256dh?: string
+          auth?: string
+          created_at?: string
+        }
+        Relationships: []
       }
     }
     Views: {
@@ -276,6 +346,13 @@ export type Database = {
         }
         Returns: Database['public']['Tables']['groups']['Row']
       }
+      update_group_stake: {
+        Args: {
+          p_group_id: string
+          p_stake: string
+        }
+        Returns: Database['public']['Tables']['groups']['Row']
+      }
       get_group_bet_participant_counts: {
         Args: {
           p_group_id: string
@@ -306,4 +383,6 @@ export type Group = Tables<'groups'>
 export type GroupMember = Tables<'group_members'>
 export type Bet = Tables<'bets'>
 export type Wager = Tables<'wagers'>
+export type BetReaction = Tables<'bet_reactions'>
 export type WeeklyHistory = Tables<'weekly_history'>
+export type PushSubscriptionRow = Tables<'push_subscriptions'>

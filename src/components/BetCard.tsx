@@ -22,28 +22,45 @@ import {
   formatRelativeDate,
   getOptionLabel,
 } from '../lib/betUtils'
-import type { Bet, BetOption } from '../types/database'
+import {
+  REACTION_EMOJIS,
+  type Bet,
+  type BetOption,
+  type ReactionEmoji,
+} from '../types/database'
+import { ShareCardButton } from './ShareCardButton'
 
 interface BetCardProps {
   item: EnrichedBet
+  groupName: string
   currentUserId: string
   nowMs: number
   isFeaturedDaily?: boolean
   onEmpirrar: (bet: Bet, initialOption?: BetOption) => void
   onResolve: (bet: Bet) => void
   onViewProof: (bet: Bet) => void
+  onToggleReaction: (betId: string, emoji: ReactionEmoji) => void
 }
 
 export function BetCard({
   item,
+  groupName,
   currentUserId,
   nowMs,
   isFeaturedDaily = false,
   onEmpirrar,
   onResolve,
   onViewProof,
+  onToggleReaction,
 }: BetCardProps) {
-  const { bet, creatorNickname, wagers, myWager, participantCount } = item
+  const {
+    bet,
+    creatorNickname,
+    wagers,
+    myWager,
+    participantCount,
+    reactions,
+  } = item
   const [showResolvedWagers, setShowResolvedWagers] = useState(false)
 
   const stats = computeBetStats(bet, wagers, currentUserId)
@@ -180,17 +197,92 @@ export function BetCard({
           </div>
         )}
 
-        {/* Botón foto de prueba si existe */}
-        {bet.proof_image_url && (
-          <button
-            type="button"
-            onClick={() => onViewProof(bet)}
-            className="w-full py-2.5 px-3.5 rounded-xl bg-zinc-800/90 hover:bg-zinc-800 border border-zinc-700/80 text-xs font-bold text-zinc-100 flex items-center justify-center gap-2 transition-colors"
-          >
-            <Camera className="w-4 h-4 text-lime-400" />
-            <span>Ver foto de prueba</span>
-          </button>
-        )}
+        {/* Reacciones rápidas */}
+        <div
+          className="grid grid-cols-4 gap-2"
+          role="group"
+          aria-label="Reacciones a la apuesta"
+        >
+          {REACTION_EMOJIS.map((emoji) => {
+            let count = 0
+            let hasReacted = false
+            for (const reaction of reactions) {
+              if (reaction.emoji === emoji) {
+                count += 1
+                if (reaction.user_id === currentUserId) {
+                  hasReacted = true
+                }
+              }
+            }
+
+            return (
+              <button
+                key={emoji}
+                type="button"
+                aria-pressed={hasReacted}
+                aria-label={`Reaccionar con ${emoji} (${count})`}
+                onClick={() => onToggleReaction(bet.id, emoji)}
+                className={`flex items-center justify-center gap-1.5 rounded-xl py-2 px-2 border text-xs font-bold tabular-nums active:scale-95 transition-all ${
+                  hasReacted
+                    ? 'bg-lime-400/15 border-lime-400/50 text-lime-200 shadow-[0_0_12px_rgba(163,230,53,0.16)]'
+                    : 'bg-zinc-950/75 border-zinc-800/90 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
+                }`}
+              >
+                <span className="text-sm leading-none">{emoji}</span>
+                <span
+                  className={
+                    hasReacted
+                      ? 'text-lime-300 font-extrabold'
+                      : count > 0
+                        ? 'text-zinc-200'
+                        : 'text-zinc-500'
+                  }
+                >
+                  {count}
+                </span>
+              </button>
+            )
+          })}
+        </div>
+
+        {/* Acciones resuelta: foto de prueba + compartir Story */}
+        <div
+          className={
+            bet.proof_image_url ? 'grid grid-cols-2 gap-2' : 'block'
+          }
+        >
+          {bet.proof_image_url && (
+            <button
+              type="button"
+              onClick={() => onViewProof(bet)}
+              className="w-full py-2.5 px-3 rounded-xl bg-zinc-800/90 hover:bg-zinc-800 border border-zinc-700/80 text-xs font-bold text-zinc-100 flex items-center justify-center gap-1.5 transition-colors"
+            >
+              <Camera className="w-3.5 h-3.5 text-lime-400 shrink-0" />
+              <span className="truncate">Ver prueba</span>
+            </button>
+          )}
+
+          <ShareCardButton
+            variant="secondary"
+            label="Compartir Story"
+            payload={{
+              kind: 'resolved-bet',
+              groupName,
+              title: bet.title,
+              winnerLabel,
+              winnerOption,
+              totalPot: stats.totalPot,
+              participantCount: wagers.length,
+              winnerPercent: winnerOption
+                ? winnerOption === 'A'
+                  ? stats.percentA
+                  : stats.percentB
+                : undefined,
+              isDaily: bet.is_daily,
+              creatorNickname,
+            }}
+          />
+        </div>
 
         {/* Footer resuelta + desplegable de participantes */}
         <div className="pt-2 border-t border-zinc-800/70 space-y-2">

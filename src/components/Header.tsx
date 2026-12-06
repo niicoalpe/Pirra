@@ -5,9 +5,16 @@ import {
   Coins,
   Copy,
   LogOut,
+  MessageCircle,
   Plus,
 } from 'lucide-react'
 import type { GroupMembership } from '../hooks/usePirraSession'
+import {
+  buildWhatsAppShareMessage,
+  copyTextToClipboard,
+  getGroupInviteUrl,
+  shareOnWhatsApp,
+} from '../lib/shareUtils'
 
 interface HeaderProps {
   activeMembership: GroupMembership
@@ -50,21 +57,7 @@ export function Header({
     }
   }, [])
 
-  const handleCopyInvite = async () => {
-    const inviteUrl = `${window.location.origin}/?join=${group.invite_code}`
-    try {
-      await navigator.clipboard.writeText(inviteUrl)
-    } catch {
-      const textarea = document.createElement('textarea')
-      textarea.value = inviteUrl
-      textarea.style.position = 'fixed'
-      textarea.style.opacity = '0'
-      document.body.appendChild(textarea)
-      textarea.select()
-      document.execCommand('copy')
-      document.body.removeChild(textarea)
-    }
-
+  const showCopiedFeedback = () => {
     setCopied(true)
     if (copyTimeoutRef.current !== null) {
       window.clearTimeout(copyTimeoutRef.current)
@@ -72,6 +65,20 @@ export function Header({
     copyTimeoutRef.current = window.setTimeout(() => {
       setCopied(false)
     }, 2000)
+  }
+
+  const handleCopyInvite = async () => {
+    const inviteUrl = getGroupInviteUrl(group.invite_code)
+    await copyTextToClipboard(inviteUrl)
+    showCopiedFeedback()
+  }
+
+  const handleWhatsAppInvite = async () => {
+    const message = buildWhatsAppShareMessage(group)
+    const result = await shareOnWhatsApp(message)
+    if (result === 'copied') {
+      showCopiedFeedback()
+    }
   }
 
   return (
@@ -173,28 +180,33 @@ export function Header({
         )}
       </div>
 
-      {/* Derecha: Botón copiar invitación + saldo */}
-      <div className="flex items-center gap-2 shrink-0">
+      {/* Derecha: Compartir en WhatsApp + copiar invitación + saldo */}
+      <div className="flex items-center gap-1.5 shrink-0">
+        <button
+          type="button"
+          onClick={() => void handleWhatsAppInvite()}
+          title={`Compartir invitación de ${group.name} en WhatsApp`}
+          className="inline-flex items-center gap-1.5 rounded-full border border-[#25D366]/40 bg-[#25D366]/15 hover:bg-[#25D366]/25 px-2.5 py-1 text-xs font-semibold text-[#25D366] transition-all"
+        >
+          <MessageCircle className="w-3.5 h-3.5" />
+          <span>Invitar</span>
+        </button>
+
         <button
           type="button"
           onClick={() => void handleCopyInvite()}
+          aria-label="Copiar enlace de invitación"
           title={`Copiar enlace de invitación (${group.invite_code})`}
-          className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold transition-all ${
+          className={`inline-flex items-center justify-center rounded-full border p-1.5 text-xs font-semibold transition-all ${
             copied
               ? 'bg-lime-400/15 border-lime-400/50 text-lime-300'
-              : 'bg-zinc-900 hover:bg-zinc-800 border-zinc-800 text-zinc-300'
+              : 'bg-zinc-900 hover:bg-zinc-800 border-zinc-800 text-zinc-400 hover:text-zinc-200'
           }`}
         >
           {copied ? (
-            <>
-              <Check className="w-3.5 h-3.5 text-lime-400" />
-              <span>Copiado</span>
-            </>
+            <Check className="w-3.5 h-3.5 text-lime-400" />
           ) : (
-            <>
-              <Copy className="w-3.5 h-3.5 text-zinc-400" />
-              <span>Invitar</span>
-            </>
+            <Copy className="w-3.5 h-3.5" />
           )}
         </button>
 

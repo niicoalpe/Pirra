@@ -4,6 +4,7 @@ import { supabase } from '../lib/supabase'
 import type { Group, GroupMember } from '../types/database'
 
 const ACTIVE_GROUP_STORAGE_KEY = 'pirra_active_group_id'
+export const PENDING_JOIN_CODE_STORAGE_KEY = 'pirra_pending_join_code'
 
 export interface GroupMembership {
   member: GroupMember
@@ -23,6 +24,21 @@ function readJoinCodeFromUrl(): string | null {
   return normalized.length > 0 ? normalized : null
 }
 
+function readJoinCodeFromStorage(): string | null {
+  try {
+    const raw = sessionStorage.getItem(PENDING_JOIN_CODE_STORAGE_KEY)
+    if (!raw) return null
+    const normalized = raw.trim().toUpperCase()
+    return normalized.length > 0 ? normalized : null
+  } catch {
+    return null
+  }
+}
+
+function readPendingJoinCode(): string | null {
+  return readJoinCodeFromUrl() ?? readJoinCodeFromStorage()
+}
+
 function clearJoinCodeFromUrl(): void {
   if (typeof window === 'undefined') return
   const url = new URL(window.location.href)
@@ -30,6 +46,15 @@ function clearJoinCodeFromUrl(): void {
   url.searchParams.delete('join')
   const next = `${url.pathname}${url.search}${url.hash}`
   window.history.replaceState({}, '', next)
+}
+
+function clearPendingJoinCode(): void {
+  clearJoinCodeFromUrl()
+  try {
+    sessionStorage.removeItem(PENDING_JOIN_CODE_STORAGE_KEY)
+  } catch {
+    // Ignore storage errors (e.g. private browsing)
+  }
 }
 
 function readStoredActiveGroupId(): string | null {
@@ -61,7 +86,7 @@ export function usePirraSession() {
     readStoredActiveGroupId()
   )
   const [pendingJoinCode, setPendingJoinCode] = useState<string | null>(() =>
-    readJoinCodeFromUrl()
+    readPendingJoinCode()
   )
 
   const checkedWeekForGroupRef = useRef<string | null>(null)
@@ -98,7 +123,7 @@ export function usePirraSession() {
 
       setMemberships(valid)
 
-      const currentJoinCode = readJoinCodeFromUrl()
+      const currentJoinCode = readPendingJoinCode()
       const invitedMatch = currentJoinCode
         ? valid.find((m) => m.group.invite_code.toUpperCase() === currentJoinCode)
         : undefined
@@ -107,7 +132,7 @@ export function usePirraSession() {
         writeStoredActiveGroupId(invitedMatch.group.id)
         setActiveGroupId(invitedMatch.group.id)
         setPendingJoinCode(null)
-        clearJoinCodeFromUrl()
+        clearPendingJoinCode()
       } else {
         setActiveGroupId((prevId) => {
           const storedId = prevId ?? readStoredActiveGroupId()
@@ -227,7 +252,7 @@ export function usePirraSession() {
       setActiveGroupId(joinedGroup.id)
       checkedWeekForGroupRef.current = null
       setPendingJoinCode(null)
-      clearJoinCodeFromUrl()
+      clearPendingJoinCode()
       await fetchMemberships(user.id)
       return joinedGroup
     },
@@ -236,7 +261,7 @@ export function usePirraSession() {
 
   const dismissPendingJoin = useCallback(() => {
     setPendingJoinCode(null)
-    clearJoinCodeFromUrl()
+    clearPendingJoinCode()
   }, [])
 
   const signOut = useCallback(async () => {

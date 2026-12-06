@@ -9,16 +9,18 @@ import {
 } from 'lucide-react'
 import { type EnrichedBet, useNow } from '../hooks/useGroupBets'
 import { getOptionLabel } from '../lib/betUtils'
-import type { Bet, BetOption, Wager } from '../types/database'
+import type { Bet, BetOption, ReactionEmoji, Wager } from '../types/database'
 import { BetCard } from './BetCard'
 import { EmpirrarModal } from './EmpirrarModal'
 import { ProofImageModal } from './ProofImageModal'
+import { PushPromptBanner } from './PushPromptBanner'
 import { ResolveBetModal } from './ResolveBetModal'
 
 type FeedSubTab = 'activas' | 'resueltas'
 
 interface BetsFeedProps {
   bets: EnrichedBet[]
+  groupName: string
   loading: boolean
   refreshing: boolean
   error: string | null
@@ -35,12 +37,14 @@ interface BetsFeedProps {
     winnerOption: BetOption,
     proofFile?: File | null
   ) => Promise<Bet>
+  onToggleReaction: (betId: string, emoji: ReactionEmoji) => Promise<void>
   onBalanceChanged: () => Promise<void>
   onGoToCreate?: () => void
 }
 
 export function BetsFeed({
   bets,
+  groupName,
   loading,
   refreshing,
   error,
@@ -49,6 +53,7 @@ export function BetsFeed({
   onRefetch,
   onPlaceWager,
   onResolveBet,
+  onToggleReaction,
   onBalanceChanged,
   onGoToCreate,
 }: BetsFeedProps) {
@@ -152,16 +157,23 @@ export function BetsFeed({
 
   return (
     <section className="space-y-4">
+      {/* Banner discreto para activar avisos Web Push */}
+      <PushPromptBanner userId={userId} />
+
       {/* 1. Apuesta Diaria destacada arriba de todo */}
       {featuredDailyBet && (
         <BetCard
           item={featuredDailyBet}
+          groupName={groupName}
           currentUserId={userId}
           nowMs={nowMs}
           isFeaturedDaily
           onEmpirrar={handleOpenEmpirrar}
           onResolve={setResolveTargetBet}
           onViewProof={setProofBet}
+          onToggleReaction={(betId, emoji) => {
+            void onToggleReaction(betId, emoji)
+          }}
         />
       )}
 
@@ -275,11 +287,15 @@ export function BetsFeed({
             <BetCard
               key={item.bet.id}
               item={item}
+              groupName={groupName}
               currentUserId={userId}
               nowMs={nowMs}
               onEmpirrar={handleOpenEmpirrar}
               onResolve={setResolveTargetBet}
               onViewProof={setProofBet}
+              onToggleReaction={(betId, emoji) => {
+                void onToggleReaction(betId, emoji)
+              }}
             />
           ))}
         </div>

@@ -1,21 +1,16 @@
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
 import { Flame, Plus, Trophy, Loader2 } from 'lucide-react'
 import { usePirraSession } from './hooks/usePirraSession'
 import { useGroupBets } from './hooks/useGroupBets'
+import { useGroupRanking } from './hooks/useGroupRanking'
 import { AuthScreen } from './components/AuthScreen'
 import { GroupOnboarding } from './components/GroupOnboarding'
 import { Header } from './components/Header'
 import { BetsFeed } from './components/BetsFeed'
 import { CreateBetForm } from './components/CreateBetForm'
+import { RankingTab } from './components/RankingTab'
 
 type Tab = 'apuestas' | 'crear' | 'ranking'
-
-const SAMPLE_RANKING = [
-  { pos: 1, name: 'Lucía', handle: '@lucia', delta: '+480 pts', winRate: '72%', positive: true },
-  { pos: 2, name: 'Marcos', handle: '@marcos', delta: '+215 pts', winRate: '61%', positive: true },
-  { pos: 3, name: 'Hugo', handle: '@hugo', delta: '+90 pts', winRate: '54%', positive: true },
-  { pos: 4, name: 'Dani', handle: '@dani', delta: '-140 pts', winRate: '33%', positive: false },
-]
 
 export function App() {
   const {
@@ -46,7 +41,23 @@ export function App() {
     placeWager,
     createBet,
     resolveBet,
+    toggleReaction,
   } = useGroupBets(activeMembership?.group.id ?? null, user?.id ?? null)
+
+  const {
+    members: rankingMembers,
+    history: weeklyHistory,
+    loading: rankingLoading,
+    refreshing: rankingRefreshing,
+    error: rankingError,
+    refetch: refetchRanking,
+    updateGroupStake,
+    claimDailyRescue,
+  } = useGroupRanking(activeMembership?.group.id ?? null)
+
+  const handleBalanceChanged = useCallback(async () => {
+    await Promise.all([refreshMemberships(), refetchRanking()])
+  }, [refreshMemberships, refetchRanking])
 
   if (authLoading || (user && groupsLoading && memberships.length === 0)) {
     return (
@@ -92,6 +103,7 @@ export function App() {
           {activeTab === 'apuestas' && (
             <BetsFeed
               bets={bets}
+              groupName={activeMembership.group.name}
               loading={betsLoading}
               refreshing={betsRefreshing}
               error={betsError}
@@ -100,7 +112,8 @@ export function App() {
               onRefetch={refetchBets}
               onPlaceWager={placeWager}
               onResolveBet={resolveBet}
-              onBalanceChanged={refreshMemberships}
+              onToggleReaction={toggleReaction}
+              onBalanceChanged={handleBalanceChanged}
               onGoToCreate={() => setActiveTab('crear')}
             />
           )}
@@ -114,51 +127,19 @@ export function App() {
           )}
 
           {activeTab === 'ranking' && (
-            <section className="space-y-3">
-              <div className="flex items-center justify-between">
-                <h2 className="text-sm font-semibold uppercase tracking-wider text-zinc-400">
-                  Ranking del grupo
-                </h2>
-                <span className="text-xs text-zinc-500">Esta semana</span>
-              </div>
-
-              <div className="bg-zinc-900/90 border border-zinc-800/80 rounded-2xl divide-y divide-zinc-800/70 overflow-hidden">
-                {SAMPLE_RANKING.map((player) => (
-                  <div
-                    key={player.handle}
-                    className="flex items-center justify-between px-4 py-3.5"
-                  >
-                    <div className="flex items-center gap-3">
-                      <span
-                        className={`w-7 h-7 rounded-lg flex items-center justify-center text-xs font-black ${
-                          player.pos === 1
-                            ? 'bg-lime-400 text-zinc-950'
-                            : 'bg-zinc-800 text-zinc-300'
-                        }`}
-                      >
-                        {player.pos}
-                      </span>
-                      <div>
-                        <p className="text-sm font-semibold text-zinc-100">
-                          {player.name}
-                        </p>
-                        <p className="text-xs text-zinc-500">
-                          {player.handle} · {player.winRate} acierto
-                        </p>
-                      </div>
-                    </div>
-
-                    <span
-                      className={`text-sm font-extrabold ${
-                        player.positive ? 'text-lime-400' : 'text-rose-400'
-                      }`}
-                    >
-                      {player.delta}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </section>
+            <RankingTab
+              group={activeMembership.group}
+              currentMember={activeMembership.member}
+              members={rankingMembers}
+              history={weeklyHistory}
+              loading={rankingLoading}
+              refreshing={rankingRefreshing}
+              error={rankingError}
+              onRefetch={refetchRanking}
+              onUpdateStake={updateGroupStake}
+              onClaimRescue={claimDailyRescue}
+              onMembershipChanged={refreshMemberships}
+            />
           )}
         </main>
 
@@ -206,7 +187,10 @@ export function App() {
 
             <button
               type="button"
-              onClick={() => setActiveTab('ranking')}
+              onClick={() => {
+                setActiveTab('ranking')
+                void refetchRanking()
+              }}
               className={`flex flex-col items-center gap-1 py-1 text-xs font-semibold transition-colors ${
                 activeTab === 'ranking'
                   ? 'text-lime-400'

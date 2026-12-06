@@ -7,6 +7,7 @@ import {
   Rocket,
   ShieldAlert,
   Sparkles,
+  Zap,
 } from 'lucide-react'
 import type { CreateBetInput } from '../hooks/useGroupBets'
 import { useNow } from '../hooks/useGroupBets'
@@ -14,6 +15,58 @@ import {
   computeClosesAtForDuration,
   formatClosesAtLabel,
 } from '../lib/betUtils'
+
+interface BetTemplate {
+  id: string
+  title: string
+  optionA: string
+  optionB: string
+}
+
+const QUICK_BET_TEMPLATES: readonly BetTemplate[] = [
+  {
+    id: 'late',
+    title: '¿Llega tarde hoy?',
+    optionA: 'Sí',
+    optionB: 'No',
+  },
+  {
+    id: 'party',
+    title: '¿Se lía esta noche?',
+    optionA: 'Se lía',
+    optionB: 'A casa',
+  },
+  {
+    id: 'round',
+    title: '¿Quién paga la ronda?',
+    optionA: 'Él/Ella',
+    optionB: 'Otro',
+  },
+  {
+    id: 'promise',
+    title: '¿Cumple lo que dijo?',
+    optionA: 'Cumple',
+    optionB: 'Humo',
+  },
+  {
+    id: 'asleep',
+    title: '¿Se queda dormido?',
+    optionA: 'Sí',
+    optionB: 'No',
+  },
+  {
+    id: 'flake',
+    title: '¿Cancela a última hora?',
+    optionA: 'Bomba de humo',
+    optionB: 'Aparece',
+  },
+  {
+    id: 'last-drink',
+    title: '¿Pide la penúltima?',
+    optionA: 'Cae fijo',
+    optionB: 'Se retira',
+  },
+] as const
 
 const DURATION_OPTIONS = [
   { hours: 1, label: '1h' },
@@ -64,6 +117,25 @@ export function CreateBetForm({
     !isBlockedByLimit &&
     !closePreview.isWeekClosed &&
     hasValidFields
+
+  const applyTemplate = (template: BetTemplate) => {
+    setTitle(template.title)
+    setOptionA(template.optionA)
+    setOptionB(template.optionB)
+    setError(null)
+  }
+
+  const handleRandomTemplate = () => {
+    const candidates = QUICK_BET_TEMPLATES.filter(
+      (tpl) =>
+        tpl.title !== title ||
+        tpl.optionA !== optionA ||
+        tpl.optionB !== optionB
+    )
+    const pool = candidates.length > 0 ? candidates : QUICK_BET_TEMPLATES
+    const randomIndex = Math.floor(Math.random() * pool.length)
+    applyTemplate(pool[randomIndex])
+  }
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -147,6 +219,53 @@ export function CreateBetForm({
         onSubmit={(e) => void handleSubmit(e)}
         className="bg-zinc-900/90 border border-zinc-800/80 rounded-2xl p-4 space-y-4 shadow-lg shadow-black/30"
       >
+        {/* Ideas rápidas */}
+        <div className="space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-zinc-300">
+              <Zap className="w-3.5 h-3.5 text-lime-400" />
+              Ideas rápidas
+            </span>
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={handleRandomTemplate}
+              className="shrink-0 inline-flex items-center gap-1 rounded-full bg-zinc-950 border border-lime-400/35 px-2.5 py-1 text-[11px] font-bold text-lime-300 hover:bg-lime-400/10 hover:border-lime-400/60 active:scale-95 transition-all disabled:opacity-50"
+            >
+              🎲 Aleatoria
+            </button>
+          </div>
+
+          <div
+            className="flex items-center gap-2 overflow-x-auto pb-1 -mx-1 px-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+            role="group"
+            aria-label="Plantillas rápidas de apuesta"
+          >
+            {QUICK_BET_TEMPLATES.map((tpl) => {
+              const isSelected =
+                title === tpl.title &&
+                optionA === tpl.optionA &&
+                optionB === tpl.optionB
+
+              return (
+                <button
+                  key={tpl.id}
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => applyTemplate(tpl)}
+                  className={`shrink-0 rounded-full px-3 py-1.5 text-xs font-semibold border transition-all active:scale-95 disabled:opacity-50 ${
+                    isSelected
+                      ? 'bg-lime-400/15 border-lime-400 text-lime-300 shadow-[0_0_12px_rgba(163,230,53,0.16)]'
+                      : 'bg-zinc-950 border-zinc-800 text-zinc-300 hover:border-zinc-700 hover:text-zinc-100'
+                  }`}
+                >
+                  {tpl.title}
+                </button>
+              )
+            })}
+          </div>
+        </div>
+
         {/* Título */}
         <div className="space-y-1.5">
           <label

@@ -1,0 +1,829 @@
+import type { BetOption } from '../types/database'
+
+export interface ResolvedBetStoryPayload {
+  kind: 'resolved-bet'
+  groupName: string
+  title: string
+  winnerLabel: string
+  winnerOption: BetOption | null
+  totalPot: number
+  participantCount?: number
+  winnerPercent?: number
+  isDaily?: boolean
+  creatorNickname?: string
+}
+
+export interface WeeklyPodiumStoryPayload {
+  kind: 'weekly-podium'
+  groupName: string
+  weeklyStake: string
+  leader: { nickname: string; balance: number } | null
+  ruined: { nickname: string; balance: number } | null
+  weekLabel?: string
+  totalMembers?: number
+}
+
+export type StoryCardPayload =
+  | ResolvedBetStoryPayload
+  | WeeklyPodiumStoryPayload
+
+export type ShareStoryResult = 'shared' | 'downloaded' | 'cancelled'
+
+const STORY_WIDTH = 1080
+const STORY_HEIGHT = 1920
+const FONT_FAMILY =
+  'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif'
+
+function drawRoundedRect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number
+) {
+  const radius = Math.min(r, w / 2, h / 2)
+  ctx.beginPath()
+  ctx.moveTo(x + radius, y)
+  ctx.arcTo(x + w, y, x + w, y + h, radius)
+  ctx.arcTo(x + w, y + h, x, y + h, radius)
+  ctx.arcTo(x, y + h, x, y, radius)
+  ctx.arcTo(x, y, x + w, y, radius)
+  ctx.closePath()
+}
+
+function truncateLine(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxWidth: number
+): string {
+  if (ctx.measureText(text).width <= maxWidth) return text
+  const ellipsis = '…'
+  let truncated = text
+  while (
+    truncated.length > 1 &&
+    ctx.measureText(truncated + ellipsis).width > maxWidth
+  ) {
+    truncated = truncated.slice(0, -1)
+  }
+  return truncated.trimEnd() + ellipsis
+}
+
+function wrapText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxWidth: number,
+  maxLines: number
+): string[] {
+  const cleaned = text.replace(/\s+/g, ' ').trim()
+  if (!cleaned) return ['']
+
+  const words = cleaned.split(' ')
+  const lines: string[] = []
+  let currentLine = ''
+
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i]
+    const candidate = currentLine ? `${currentLine} ${word}` : word
+
+    if (ctx.measureText(candidate).width <= maxWidth) {
+      currentLine = candidate
+      continue
+    }
+
+    if (currentLine) {
+      lines.push(currentLine)
+      currentLine = word
+      if (lines.length === maxLines - 1) {
+        const remaining = words.slice(i).join(' ')
+        lines.push(truncateLine(ctx, remaining, maxWidth))
+        return lines
+      }
+    } else {
+      // Single very long word
+      if (lines.length === maxLines - 1) {
+        lines.push(truncateLine(ctx, words.slice(i).join(' '), maxWidth))
+        return lines
+      }
+      let slice = word
+      while (slice.length > 1 && ctx.measureText(slice).width > maxWidth) {
+        slice = slice.slice(0, -1)
+      }
+      lines.push(slice)
+      currentLine = word.slice(slice.length)
+    }
+  }
+
+  if (currentLine) {
+    lines.push(truncateLine(ctx, currentLine, maxWidth))
+  }
+
+  return lines.slice(0, maxLines)
+}
+
+function drawPill(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  text: string,
+  options: {
+    font: string
+    textColor: string
+    bgColor: string
+    borderColor: string
+    paddingX?: number
+    height?: number
+    maxWidth?: number
+  }
+): number {
+  const paddingX = options.paddingX ?? 30
+  const height = options.height ?? 58
+
+  ctx.save()
+  ctx.font = options.font
+  const displayText = options.maxWidth
+    ? truncateLine(ctx, text, options.maxWidth - paddingX * 2)
+    : text
+  const textWidth = ctx.measureText(displayText).width
+  const width = Math.ceil(textWidth + paddingX * 2)
+
+  drawRoundedRect(ctx, x, y, width, height, height / 2)
+  ctx.fillStyle = options.bgColor
+  ctx.fill()
+  ctx.lineWidth = 2
+  ctx.strokeStyle = options.borderColor
+  ctx.stroke()
+
+  ctx.fillStyle = options.textColor
+  ctx.textBaseline = 'middle'
+  ctx.textAlign = 'left'
+  ctx.fillText(displayText, x + paddingX, y + height / 2 + 1)
+  ctx.restore()
+
+  return width
+}
+
+function drawStoryBackground(
+  ctx: CanvasRenderingContext2D,
+  bottomGlowColor: string
+) {
+  // Base dark zinc-950
+  ctx.fillStyle = '#09090b'
+  ctx.fillRect(0, 0, STORY_WIDTH, STORY_HEIGHT)
+
+  // Top-right electric lime glow
+  const topGlow = ctx.createRadialGradient(
+    STORY_WIDTH * 0.85,
+    220,
+    40,
+    STORY_WIDTH * 0.85,
+    220,
+    780
+  )
+  topGlow.addColorStop(0, 'rgba(163, 230, 53, 0.22)')
+  topGlow.addColorStop(0.5, 'rgba(163, 230, 53, 0.06)')
+  topGlow.addColorStop(1, 'rgba(9, 9, 11, 0)')
+  ctx.fillStyle = topGlow
+  ctx.fillRect(0, 0, STORY_WIDTH, STORY_HEIGHT)
+
+  // Bottom-left secondary glow
+  const bottomGlow = ctx.createRadialGradient(
+    STORY_WIDTH * 0.16,
+    STORY_HEIGHT * 0.82,
+    40,
+    STORY_WIDTH * 0.16,
+    STORY_HEIGHT * 0.82,
+    740
+  )
+  bottomGlow.addColorStop(0, bottomGlowColor)
+  bottomGlow.addColorStop(1, 'rgba(9, 9, 11, 0)')
+  ctx.fillStyle = bottomGlow
+  ctx.fillRect(0, 0, STORY_WIDTH, STORY_HEIGHT)
+
+  // Subtle dot grid texture
+  ctx.save()
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.035)'
+  for (let gx = 48; gx < STORY_WIDTH; gx += 48) {
+    for (let gy = 48; gy < STORY_HEIGHT; gy += 48) {
+      ctx.beginPath()
+      ctx.arc(gx, gy, 1.5, 0, Math.PI * 2)
+      ctx.fill()
+    }
+  }
+  ctx.restore()
+
+  // Clean outer inset border
+  ctx.save()
+  drawRoundedRect(ctx, 36, 36, STORY_WIDTH - 72, STORY_HEIGHT - 72, 48)
+  ctx.lineWidth = 2
+  ctx.strokeStyle = 'rgba(163, 230, 53, 0.16)'
+  ctx.stroke()
+  ctx.restore()
+}
+
+function drawStoryHeader(ctx: CanvasRenderingContext2D, groupName: string) {
+  const topY = 96
+  const leftX = 84
+
+  // Logo badge
+  ctx.save()
+  ctx.shadowColor = 'rgba(163, 230, 53, 0.35)'
+  ctx.shadowBlur = 28
+  drawRoundedRect(ctx, leftX, topY, 84, 84, 24)
+  ctx.fillStyle = '#a3e635'
+  ctx.fill()
+  ctx.restore()
+
+  ctx.save()
+  ctx.fillStyle = '#09090b'
+  ctx.font = `900 50px ${FONT_FAMILY}`
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  ctx.fillText('P', leftX + 42, topY + 44)
+  ctx.restore()
+
+  // PIRRA wordmark + tagline
+  ctx.save()
+  ctx.textAlign = 'left'
+  ctx.textBaseline = 'top'
+  ctx.fillStyle = '#fafafa'
+  ctx.font = `900 38px ${FONT_FAMILY}`
+  ctx.fillText('PIRRA', leftX + 106, topY + 8)
+
+  ctx.fillStyle = '#71717a'
+  ctx.font = `700 20px ${FONT_FAMILY}`
+  ctx.fillText('APUESTAS SOCIALES', leftX + 106, topY + 54)
+  ctx.restore()
+
+  // Group name pill on right
+  const cleanGroup = groupName.trim() || 'Mi Grupo'
+  ctx.save()
+  const pillFont = `700 24px ${FONT_FAMILY}`
+  ctx.font = pillFont
+  const maxPillWidth = 420
+  const padX = 26
+  const label = truncateLine(ctx, cleanGroup, maxPillWidth - padX * 2)
+  const pillWidth = Math.ceil(ctx.measureText(label).width + padX * 2)
+  const pillX = STORY_WIDTH - 84 - pillWidth
+  const pillY = topY + 14
+
+  drawRoundedRect(ctx, pillX, pillY, pillWidth, 56, 28)
+  ctx.fillStyle = 'rgba(24, 24, 27, 0.92)'
+  ctx.fill()
+  ctx.lineWidth = 2
+  ctx.strokeStyle = 'rgba(63, 63, 70, 0.9)'
+  ctx.stroke()
+
+  ctx.fillStyle = '#e4e4e7'
+  ctx.textBaseline = 'middle'
+  ctx.textAlign = 'left'
+  ctx.fillText(label, pillX + padX, pillY + 29)
+  ctx.restore()
+}
+
+function drawStoryFooterWatermark(ctx: CanvasRenderingContext2D) {
+  const dividerY = 1690
+
+  // Subtle gradient divider
+  const lineGrad = ctx.createLinearGradient(84, dividerY, STORY_WIDTH - 84, dividerY)
+  lineGrad.addColorStop(0, 'rgba(163, 230, 53, 0)')
+  lineGrad.addColorStop(0.5, 'rgba(163, 230, 53, 0.45)')
+  lineGrad.addColorStop(1, 'rgba(163, 230, 53, 0)')
+  ctx.fillStyle = lineGrad
+  ctx.fillRect(84, dividerY, STORY_WIDTH - 168, 2)
+
+  // Watermark brand
+  ctx.save()
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+
+  // Large subtle watermark wordmark
+  ctx.fillStyle = '#a3e635'
+  ctx.font = `900 54px ${FONT_FAMILY}`
+  ctx.fillText('PIRRA', STORY_WIDTH / 2, 1766)
+
+  ctx.fillStyle = '#71717a'
+  ctx.font = `600 24px ${FONT_FAMILY}`
+  ctx.fillText(
+    'Empirra con tu grupo · Apuestas entre amigos',
+    STORY_WIDTH / 2,
+    1822
+  )
+  ctx.restore()
+}
+
+function renderResolvedBetStory(
+  ctx: CanvasRenderingContext2D,
+  payload: ResolvedBetStoryPayload
+) {
+  drawStoryBackground(ctx, 'rgba(163, 230, 53, 0.14)')
+  drawStoryHeader(ctx, payload.groupName)
+
+  const contentX = 84
+  const contentW = STORY_WIDTH - contentX * 2
+  let cursorY = 264
+
+  // Eyebrow badge
+  const eyebrowText = payload.isDaily
+    ? '✨  APUESTA DEL DÍA · RESUELTA'
+    : '✓  APUESTA RESUELTA'
+  drawPill(ctx, contentX, cursorY, eyebrowText, {
+    font: `800 24px ${FONT_FAMILY}`,
+    textColor: payload.isDaily ? '#fde68a' : '#bef264',
+    bgColor: payload.isDaily
+      ? 'rgba(251, 191, 36, 0.16)'
+      : 'rgba(163, 230, 53, 0.14)',
+    borderColor: payload.isDaily
+      ? 'rgba(251, 191, 36, 0.42)'
+      : 'rgba(163, 230, 53, 0.4)',
+    height: 60,
+    paddingX: 30,
+  })
+  cursorY += 102
+
+  // Bet Title
+  const titleFontSize =
+    payload.title.length > 85 ? 48 : payload.title.length > 48 ? 56 : 66
+  const titleLineHeight = Math.round(titleFontSize * 1.24)
+  ctx.save()
+  ctx.font = `900 ${titleFontSize}px ${FONT_FAMILY}`
+  ctx.fillStyle = '#fafafa'
+  ctx.textAlign = 'left'
+  ctx.textBaseline = 'top'
+
+  const titleLines = wrapText(ctx, payload.title, contentW, 4)
+  for (const line of titleLines) {
+    ctx.fillText(line, contentX, cursorY)
+    cursorY += titleLineHeight
+  }
+  ctx.restore()
+
+  if (payload.creatorNickname) {
+    cursorY += 12
+    ctx.save()
+    ctx.font = `600 26px ${FONT_FAMILY}`
+    ctx.fillStyle = '#a1a1aa'
+    ctx.textAlign = 'left'
+    ctx.textBaseline = 'top'
+    ctx.fillText(`Propuesta por @${payload.creatorNickname}`, contentX, cursorY)
+    ctx.restore()
+    cursorY += 54
+  } else {
+    cursorY += 28
+  }
+
+  // Hero Winner Card
+  cursorY = Math.max(cursorY + 24, 690)
+  const winnerFontSize = payload.winnerLabel.length > 36 ? 48 : 58
+  const winnerLineHeight = Math.round(winnerFontSize * 1.22)
+
+  ctx.save()
+  ctx.font = `900 ${winnerFontSize}px ${FONT_FAMILY}`
+  const winnerLines = wrapText(ctx, payload.winnerLabel, contentW - 104, 3)
+  ctx.restore()
+
+  const winnerCardH = 152 + winnerLines.length * winnerLineHeight + 52
+
+  ctx.save()
+  ctx.shadowColor = 'rgba(163, 230, 53, 0.22)'
+  ctx.shadowBlur = 44
+  drawRoundedRect(ctx, contentX, cursorY, contentW, winnerCardH, 40)
+  const winnerGrad = ctx.createLinearGradient(
+    contentX,
+    cursorY,
+    contentX + contentW,
+    cursorY + winnerCardH
+  )
+  winnerGrad.addColorStop(0, 'rgba(163, 230, 53, 0.20)')
+  winnerGrad.addColorStop(0.55, 'rgba(24, 24, 27, 0.96)')
+  winnerGrad.addColorStop(1, 'rgba(16, 185, 129, 0.14)')
+  ctx.fillStyle = winnerGrad
+  ctx.fill()
+  ctx.restore()
+
+  ctx.save()
+  drawRoundedRect(ctx, contentX, cursorY, contentW, winnerCardH, 40)
+  ctx.lineWidth = 3
+  ctx.strokeStyle = 'rgba(163, 230, 53, 0.6)'
+  ctx.stroke()
+  ctx.restore()
+
+  // Winner card header row
+  const winnerLabelText = payload.winnerOption
+    ? `🏆  OPCIÓN GANADORA (${payload.winnerOption})`
+    : '🏆  OPCIÓN GANADORA'
+  ctx.save()
+  ctx.font = `900 26px ${FONT_FAMILY}`
+  ctx.fillStyle = '#a3e635'
+  ctx.textAlign = 'left'
+  ctx.textBaseline = 'top'
+  ctx.fillText(winnerLabelText, contentX + 52, cursorY + 48)
+  ctx.restore()
+
+  if (
+    typeof payload.winnerPercent === 'number' &&
+    payload.winnerPercent > 0
+  ) {
+    const pctText = `${payload.winnerPercent}% del bote`
+    ctx.save()
+    ctx.font = `800 24px ${FONT_FAMILY}`
+    const pctW = Math.ceil(ctx.measureText(pctText).width + 44)
+    ctx.restore()
+    drawPill(
+      ctx,
+      contentX + contentW - 52 - pctW,
+      cursorY + 34,
+      pctText,
+      {
+        font: `800 24px ${FONT_FAMILY}`,
+        textColor: '#09090b',
+        bgColor: '#a3e635',
+        borderColor: '#a3e635',
+        height: 50,
+        paddingX: 22,
+      }
+    )
+  }
+
+  // Winner text lines
+  ctx.save()
+  ctx.font = `900 ${winnerFontSize}px ${FONT_FAMILY}`
+  ctx.fillStyle = '#ecfccb'
+  ctx.textAlign = 'left'
+  ctx.textBaseline = 'top'
+  let winnerTextY = cursorY + 118
+  for (const line of winnerLines) {
+    ctx.fillText(line, contentX + 52, winnerTextY)
+    winnerTextY += winnerLineHeight
+  }
+  ctx.restore()
+
+  cursorY += winnerCardH + 40
+
+  // Total Pot Card
+  const potCardH = 264
+  ctx.save()
+  drawRoundedRect(ctx, contentX, cursorY, contentW, potCardH, 36)
+  ctx.fillStyle = 'rgba(24, 24, 27, 0.92)'
+  ctx.fill()
+  ctx.lineWidth = 2
+  ctx.strokeStyle = 'rgba(63, 63, 70, 0.85)'
+  ctx.stroke()
+
+  // Left lime accent bar
+  drawRoundedRect(ctx, contentX + 28, cursorY + 44, 10, potCardH - 88, 5)
+  ctx.fillStyle = '#a3e635'
+  ctx.fill()
+
+  ctx.textAlign = 'left'
+  ctx.textBaseline = 'top'
+  ctx.fillStyle = '#a1a1aa'
+  ctx.font = `800 26px ${FONT_FAMILY}`
+  ctx.fillText('BOTE TOTAL EN JUEGO', contentX + 68, cursorY + 48)
+
+  ctx.fillStyle = '#a3e635'
+  ctx.font = `900 84px ${FONT_FAMILY}`
+  ctx.fillText(
+    `${payload.totalPot.toLocaleString('es-ES')} 🪙`,
+    contentX + 68,
+    cursorY + 100
+  )
+
+  if (typeof payload.participantCount === 'number' && payload.participantCount > 0) {
+    const label =
+      payload.participantCount === 1
+        ? '1 colega se empirró'
+        : `${payload.participantCount} colegas se empirraron`
+    ctx.fillStyle = '#d4d4d8'
+    ctx.font = `600 26px ${FONT_FAMILY}`
+    ctx.fillText(`👥  ${label}`, contentX + 68, cursorY + 204)
+  }
+  ctx.restore()
+
+  drawStoryFooterWatermark(ctx)
+}
+
+function renderWeeklyPodiumStory(
+  ctx: CanvasRenderingContext2D,
+  payload: WeeklyPodiumStoryPayload
+) {
+  drawStoryBackground(ctx, 'rgba(244, 63, 94, 0.16)')
+  drawStoryHeader(ctx, payload.groupName)
+
+  const contentX = 84
+  const contentW = STORY_WIDTH - contentX * 2
+  let cursorY = 248
+
+  // Eyebrow badge
+  const eyebrow = payload.weekLabel
+    ? `🏆  ${payload.weekLabel.toUpperCase()}`
+    : '🏆  PODIO SEMANAL'
+  drawPill(ctx, contentX, cursorY, eyebrow, {
+    font: `800 24px ${FONT_FAMILY}`,
+    textColor: '#bef264',
+    bgColor: 'rgba(163, 230, 53, 0.14)',
+    borderColor: 'rgba(163, 230, 53, 0.4)',
+    height: 58,
+    paddingX: 28,
+  })
+  cursorY += 88
+
+  // Headline
+  ctx.save()
+  ctx.font = `900 60px ${FONT_FAMILY}`
+  ctx.fillStyle = '#fafafa'
+  ctx.textAlign = 'left'
+  ctx.textBaseline = 'top'
+  const headlineLines = wrapText(ctx, payload.groupName, contentW, 2)
+  for (const line of headlineLines) {
+    ctx.fillText(line, contentX, cursorY)
+    cursorY += 72
+  }
+  ctx.restore()
+
+  cursorY += 28
+
+  // 1. 👑 LÍDER Card
+  const leaderCardH = 310
+  ctx.save()
+  ctx.shadowColor = 'rgba(163, 230, 53, 0.22)'
+  ctx.shadowBlur = 40
+  drawRoundedRect(ctx, contentX, cursorY, contentW, leaderCardH, 38)
+  const leaderGrad = ctx.createLinearGradient(
+    contentX,
+    cursorY,
+    contentX + contentW,
+    cursorY + leaderCardH
+  )
+  leaderGrad.addColorStop(0, 'rgba(163, 230, 53, 0.20)')
+  leaderGrad.addColorStop(0.55, 'rgba(24, 24, 27, 0.96)')
+  leaderGrad.addColorStop(1, 'rgba(251, 191, 36, 0.14)')
+  ctx.fillStyle = leaderGrad
+  ctx.fill()
+  ctx.restore()
+
+  ctx.save()
+  drawRoundedRect(ctx, contentX, cursorY, contentW, leaderCardH, 38)
+  ctx.lineWidth = 3
+  ctx.strokeStyle = 'rgba(163, 230, 53, 0.6)'
+  ctx.stroke()
+  ctx.restore()
+
+  drawPill(ctx, contentX + 46, cursorY + 40, '👑  LÍDER', {
+    font: `900 24px ${FONT_FAMILY}`,
+    textColor: '#09090b',
+    bgColor: '#a3e635',
+    borderColor: '#a3e635',
+    height: 50,
+    paddingX: 24,
+  })
+
+  ctx.save()
+  ctx.textAlign = 'left'
+  ctx.textBaseline = 'top'
+  if (payload.leader) {
+    ctx.font = `900 62px ${FONT_FAMILY}`
+    ctx.fillStyle = '#fafafa'
+    ctx.fillText(
+      truncateLine(ctx, `@${payload.leader.nickname}`, contentW - 92),
+      contentX + 46,
+      cursorY + 114
+    )
+
+    ctx.font = `900 54px ${FONT_FAMILY}`
+    ctx.fillStyle = '#a3e635'
+    ctx.fillText(
+      `${payload.leader.balance.toLocaleString('es-ES')} 🪙`,
+      contentX + 46,
+      cursorY + 206
+    )
+  } else {
+    ctx.font = `700 38px ${FONT_FAMILY}`
+    ctx.fillStyle = '#a1a1aa'
+    ctx.fillText('Sin líder todavía', contentX + 46, cursorY + 144)
+  }
+  ctx.restore()
+
+  cursorY += leaderCardH + 34
+
+  // 2. 💀 ARRUINADO Card
+  const ruinedCardH = 310
+  ctx.save()
+  ctx.shadowColor = 'rgba(244, 63, 94, 0.18)'
+  ctx.shadowBlur = 36
+  drawRoundedRect(ctx, contentX, cursorY, contentW, ruinedCardH, 38)
+  const ruinedGrad = ctx.createLinearGradient(
+    contentX,
+    cursorY,
+    contentX + contentW,
+    cursorY + ruinedCardH
+  )
+  ruinedGrad.addColorStop(0, 'rgba(244, 63, 94, 0.18)')
+  ruinedGrad.addColorStop(0.65, 'rgba(24, 24, 27, 0.96)')
+  ruinedGrad.addColorStop(1, 'rgba(24, 24, 27, 0.98)')
+  ctx.fillStyle = ruinedGrad
+  ctx.fill()
+  ctx.restore()
+
+  ctx.save()
+  drawRoundedRect(ctx, contentX, cursorY, contentW, ruinedCardH, 38)
+  ctx.lineWidth = 3
+  ctx.strokeStyle = 'rgba(244, 63, 94, 0.5)'
+  ctx.stroke()
+  ctx.restore()
+
+  drawPill(ctx, contentX + 46, cursorY + 40, '💀  ARRUINADO', {
+    font: `900 24px ${FONT_FAMILY}`,
+    textColor: '#ffe4e6',
+    bgColor: 'rgba(244, 63, 94, 0.25)',
+    borderColor: 'rgba(244, 63, 94, 0.6)',
+    height: 50,
+    paddingX: 24,
+  })
+
+  ctx.save()
+  ctx.textAlign = 'left'
+  ctx.textBaseline = 'top'
+  if (payload.ruined) {
+    ctx.font = `900 60px ${FONT_FAMILY}`
+    ctx.fillStyle = '#fafafa'
+    ctx.fillText(
+      truncateLine(ctx, `@${payload.ruined.nickname}`, contentW - 92),
+      contentX + 46,
+      cursorY + 114
+    )
+
+    ctx.font = `900 52px ${FONT_FAMILY}`
+    ctx.fillStyle = '#fb7185'
+    ctx.fillText(
+      `${payload.ruined.balance.toLocaleString('es-ES')} 🪙`,
+      contentX + 46,
+      cursorY + 206
+    )
+  } else {
+    ctx.font = `700 36px ${FONT_FAMILY}`
+    ctx.fillStyle = '#a1a1aa'
+    ctx.fillText(
+      'Falta otro colega para el duelo',
+      contentX + 46,
+      cursorY + 144
+    )
+  }
+  ctx.restore()
+
+  cursorY += ruinedCardH + 38
+
+  // 3. 🤝 EL PACTO SEMANAL Card
+  const stakeFontSize = payload.weeklyStake.length > 62 ? 36 : 42
+  const stakeLineHeight = Math.round(stakeFontSize * 1.28)
+  ctx.save()
+  ctx.font = `800 ${stakeFontSize}px ${FONT_FAMILY}`
+  const stakeLines = wrapText(ctx, payload.weeklyStake, contentW - 116, 3)
+  ctx.restore()
+
+  const stakeCardH = Math.max(
+    230,
+    134 + stakeLines.length * stakeLineHeight + 48
+  )
+
+  ctx.save()
+  drawRoundedRect(ctx, contentX, cursorY, contentW, stakeCardH, 36)
+  ctx.fillStyle = 'rgba(24, 24, 27, 0.94)'
+  ctx.fill()
+  ctx.lineWidth = 2
+  ctx.strokeStyle = 'rgba(163, 230, 53, 0.3)'
+  ctx.stroke()
+
+  // Left lime accent bar
+  drawRoundedRect(ctx, contentX + 28, cursorY + 40, 10, stakeCardH - 80, 5)
+  ctx.fillStyle = '#a3e635'
+  ctx.fill()
+
+  ctx.textAlign = 'left'
+  ctx.textBaseline = 'top'
+  ctx.font = `900 24px ${FONT_FAMILY}`
+  ctx.fillStyle = '#a3e635'
+  ctx.fillText('🤝  EL PACTO SEMANAL', contentX + 68, cursorY + 46)
+
+  ctx.font = `800 ${stakeFontSize}px ${FONT_FAMILY}`
+  ctx.fillStyle = '#f4f4f5'
+  let stakeY = cursorY + 102
+  for (const line of stakeLines) {
+    ctx.fillText(line, contentX + 68, stakeY)
+    stakeY += stakeLineHeight
+  }
+  ctx.restore()
+
+  drawStoryFooterWatermark(ctx)
+}
+
+function slugify(value: string): string {
+  const cleaned = value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 32)
+  return cleaned || 'story'
+}
+
+export async function generateStoryCardPng(payload: StoryCardPayload): Promise<{
+  blob: Blob
+  fileName: string
+  title: string
+  text: string
+}> {
+  const canvas = document.createElement('canvas')
+  canvas.width = STORY_WIDTH
+  canvas.height = STORY_HEIGHT
+
+  const ctx = canvas.getContext('2d')
+  if (!ctx) {
+    throw new Error('No se pudo inicializar el lienzo para generar la imagen')
+  }
+
+  if (payload.kind === 'resolved-bet') {
+    renderResolvedBetStory(ctx, payload)
+  } else {
+    renderWeeklyPodiumStory(ctx, payload)
+  }
+
+  const blob = await new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob(
+      (result) => {
+        if (result) {
+          resolve(result)
+        } else {
+          reject(new Error('No se pudo exportar la tarjeta en formato PNG'))
+        }
+      },
+      'image/png',
+      1
+    )
+  })
+
+  if (payload.kind === 'resolved-bet') {
+    return {
+      blob,
+      fileName: `pirra-apuesta-${slugify(payload.title)}.png`,
+      title: `Pirra · ${payload.title}`,
+      text: `🏆 Ganó "${payload.winnerLabel}" con un bote de ${payload.totalPot.toLocaleString('es-ES')} 🪙 en Pirra`,
+    }
+  }
+
+  return {
+    blob,
+    fileName: `pirra-podio-${slugify(payload.groupName)}.png`,
+    title: `Pirra · Podio semanal de ${payload.groupName}`,
+    text: `🏆 Podio semanal de ${payload.groupName} en Pirra · Pacto: ${payload.weeklyStake}`,
+  }
+}
+
+function triggerPngDownload(blob: Blob, fileName: string) {
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = fileName
+  link.rel = 'noopener'
+  document.body.appendChild(link)
+  link.click()
+  document.body.removeChild(link)
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
+export async function shareOrDownloadStoryCard(
+  payload: StoryCardPayload
+): Promise<ShareStoryResult> {
+  const { blob, fileName, title, text } = await generateStoryCardPng(payload)
+  const file = new File([blob], fileName, { type: 'image/png' })
+
+  if (
+    typeof navigator !== 'undefined' &&
+    typeof navigator.share === 'function'
+  ) {
+    const canShareFiles =
+      typeof navigator.canShare === 'function'
+        ? navigator.canShare({ files: [file] })
+        : false
+
+    if (canShareFiles) {
+      try {
+        await navigator.share({
+          files: [file],
+          title,
+          text,
+        })
+        return 'shared'
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          return 'cancelled'
+        }
+        // Fallback to PNG download if native share fails unexpectedly
+      }
+    }
+  }
+
+  triggerPngDownload(blob, fileName)
+  return 'downloaded'
+}

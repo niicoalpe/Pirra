@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { Loader2, Mail, Lock, Sparkles, ArrowRight } from 'lucide-react'
 import { isSupabaseConfigured, supabase } from '../lib/supabase'
+import { PENDING_JOIN_CODE_STORAGE_KEY } from '../hooks/usePirraSession'
 
 type AuthMode = 'login' | 'signup'
 
@@ -25,7 +26,36 @@ function mapAuthError(message: string): string {
   if (lower.includes('unable to validate email')) {
     return 'Introduce un email válido.'
   }
+  if (lower.includes('provider is not enabled')) {
+    return 'El inicio de sesión con Google no está habilitado.'
+  }
+  if (lower.includes('access_denied')) {
+    return 'Acceso cancelado. Inténtalo de nuevo.'
+  }
   return message
+}
+
+function GoogleIcon() {
+  return (
+    <svg className="w-5 h-5 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+      <path
+        fill="#4285F4"
+        d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17z"
+      />
+      <path
+        fill="#34A853"
+        d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24z"
+      />
+      <path
+        fill="#FBBC05"
+        d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14z"
+      />
+      <path
+        fill="#EA4335"
+        d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96z"
+      />
+    </svg>
+  )
 }
 
 export function AuthScreen({ pendingJoinCode }: AuthScreenProps) {
@@ -33,8 +63,46 @@ export function AuthScreen({ pendingJoinCode }: AuthScreenProps) {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [loading, setLoading] = useState(false)
+  const [googleLoading, setGoogleLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [infoMessage, setInfoMessage] = useState<string | null>(null)
+
+  const isBusy = loading || googleLoading
+
+  const handleGoogleSignIn = async () => {
+    setError(null)
+    setInfoMessage(null)
+
+    if (pendingJoinCode) {
+      try {
+        sessionStorage.setItem(PENDING_JOIN_CODE_STORAGE_KEY, pendingJoinCode)
+      } catch {
+        // Ignore storage errors (e.g. private browsing)
+      }
+    }
+
+    setGoogleLoading(true)
+    try {
+      const { error: oauthError } = await supabase.auth.signInWithOAuth({
+        provider: 'google',
+        options: {
+          redirectTo: window.location.href,
+        },
+      })
+      if (oauthError) {
+        const mapped = mapAuthError(oauthError.message)
+        setError(
+          mapped === oauthError.message
+            ? 'No se pudo iniciar sesión con Google. Inténtalo de nuevo.'
+            : mapped
+        )
+        setGoogleLoading(false)
+      }
+    } catch {
+      setError('No se pudo conectar con Google. Inténtalo de nuevo.')
+      setGoogleLoading(false)
+    }
+  }
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
@@ -126,6 +194,35 @@ export function AuthScreen({ pendingJoinCode }: AuthScreenProps) {
 
         {/* Card */}
         <div className="bg-zinc-900/90 border border-zinc-800/80 rounded-2xl p-5 shadow-xl shadow-black/40 space-y-5">
+          {/* Google OAuth primary button */}
+          <button
+            type="button"
+            onClick={handleGoogleSignIn}
+            disabled={isBusy}
+            className="w-full py-3 px-4 rounded-xl bg-white hover:bg-zinc-100 disabled:opacity-60 disabled:cursor-not-allowed text-zinc-950 font-bold text-sm transition-colors shadow-sm flex items-center justify-center gap-3"
+          >
+            {googleLoading ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin text-zinc-700" />
+                <span>Conectando con Google...</span>
+              </>
+            ) : (
+              <>
+                <GoogleIcon />
+                <span>Continuar con Google</span>
+              </>
+            )}
+          </button>
+
+          {/* Divider */}
+          <div className="relative flex items-center">
+            <div className="flex-grow border-t border-zinc-800" />
+            <span className="mx-3 shrink-0 text-xs font-medium text-zinc-500">
+              o con tu email
+            </span>
+            <div className="flex-grow border-t border-zinc-800" />
+          </div>
+
           {/* Toggle Entrar / Crear cuenta */}
           <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-zinc-950 border border-zinc-800/80">
             <button
@@ -220,7 +317,7 @@ export function AuthScreen({ pendingJoinCode }: AuthScreenProps) {
 
             <button
               type="submit"
-              disabled={loading}
+              disabled={isBusy}
               className="w-full py-3 rounded-xl bg-lime-400 hover:bg-lime-300 disabled:opacity-60 disabled:cursor-not-allowed text-zinc-950 font-black text-sm tracking-wide transition-colors shadow-[0_0_24px_rgba(163,230,53,0.25)] flex items-center justify-center gap-2"
             >
               {loading ? (
