@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { notifyGroupPush } from '../lib/pushNotifications'
 import { supabase } from '../lib/supabase'
 import type { Group, GroupMember, WeeklyHistory } from '../types/database'
+import { errorMessage } from '../lib/errors'
 
 const ROULETTE_CHOOSER_STORAGE_KEY = 'pirra_roulette_chooser_v1'
 
@@ -144,7 +145,7 @@ export function useGroupRanking(
       .catch((err: unknown) => {
         if (cancelled) return
         setError(
-          err instanceof Error ? err.message : 'No se pudo cargar el ranking'
+          errorMessage(err, 'No se pudo cargar el ranking')
         )
         setLoadedGroupId(groupId)
       })
@@ -165,7 +166,7 @@ export function useGroupRanking(
       setLoadedGroupId(groupId)
     } catch (err) {
       setError(
-        err instanceof Error ? err.message : 'No se pudo cargar el ranking'
+        errorMessage(err, 'No se pudo cargar el ranking')
       )
     } finally {
       setRefreshing(false)

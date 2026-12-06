@@ -24,6 +24,7 @@ export function App() {
     user,
     authLoading,
     groupsLoading,
+    groupsError,
     memberships,
     activeMembership,
     pendingJoinCode,
@@ -125,6 +126,10 @@ export function App() {
     void handleBalanceChanged()
   }, [handleBalanceChanged])
 
+  const handleReactionError = useCallback(() => {
+    showToast('No se pudo guardar tu reacci\u00f3n. Revisa tu conexi\u00f3n.')
+  }, [showToast])
+
   const {
     bets,
     activeFreeBetsCount,
@@ -139,7 +144,8 @@ export function App() {
   } = useGroupBets(
     activeMembership?.group.id ?? null,
     user?.id ?? null,
-    handleRealtimeBetResolved
+    handleRealtimeBetResolved,
+    handleReactionError
   )
 
   if (authLoading || (user && groupsLoading && memberships.length === 0)) {
@@ -155,6 +161,37 @@ export function App() {
 
   if (!user) {
     return <AuthScreen pendingJoinCode={pendingJoinCode} />
+  }
+
+  if (!activeMembership && groupsError) {
+    return (
+      <div className="min-h-dvh bg-[#09090b] text-zinc-100 flex flex-col items-center justify-center gap-4 px-6 text-center">
+        <div className="w-12 h-12 rounded-2xl bg-lime-400 text-zinc-950 font-black text-2xl flex items-center justify-center">
+          P
+        </div>
+        <p className="text-sm text-zinc-300 max-w-xs">{groupsError}</p>
+        <button
+          type="button"
+          onClick={() => {
+            void refreshMemberships()
+          }}
+          disabled={groupsLoading}
+          className="inline-flex items-center gap-2 rounded-xl bg-lime-400 text-zinc-950 font-bold text-sm px-5 py-2.5 disabled:opacity-60"
+        >
+          {groupsLoading && <Loader2 className="w-4 h-4 animate-spin" />}
+          Reintentar
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            void signOut()
+          }}
+          className="text-xs text-zinc-500 underline"
+        >
+          Cerrar sesión
+        </button>
+      </div>
+    )
   }
 
   if (!activeMembership) {

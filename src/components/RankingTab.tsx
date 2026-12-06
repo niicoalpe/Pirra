@@ -27,6 +27,7 @@ import {
 import type { Group, GroupMember, WeeklyHistory } from '../types/database'
 import { MemberAvatar } from './MemberAvatar'
 import { ShareCardButton } from './ShareCardButton'
+import { errorMessage } from '../lib/errors'
 
 const RESCUE_COOLDOWN_MS = 24 * 60 * 60 * 1000
 
@@ -180,9 +181,7 @@ export function RankingTab({
       setEditingStake(false)
     } catch (err) {
       setStakeError(
-        err instanceof Error
-          ? err.message
-          : 'No se pudo actualizar el pacto semanal'
+        errorMessage(err, 'No se pudo actualizar el pacto semanal')
       )
     } finally {
       setSavingStake(false)
@@ -197,9 +196,7 @@ export function RankingTab({
       await onMembershipChanged()
     } catch (err) {
       setRescueError(
-        err instanceof Error
-          ? err.message
-          : 'No se pudo reclamar el rescate diario'
+        errorMessage(err, 'No se pudo reclamar el rescate diario')
       )
     } finally {
       setClaimingRescue(false)

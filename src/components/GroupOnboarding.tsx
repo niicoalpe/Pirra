@@ -12,9 +12,10 @@ import {
   Sparkles,
 } from 'lucide-react'
 import type { Group } from '../types/database'
+import { errorMessage } from '../lib/errors'
 
 function mapJoinError(err: unknown): string {
-  const raw = err instanceof Error ? err.message : ''
+  const raw = errorMessage(err, '')
   const lower = raw.toLowerCase()
   if (lower.includes('failed to fetch') || lower.includes('network')) {
     return 'Error de conexión. Comprueba tu internet e inténtalo de nuevo.'
@@ -87,7 +88,7 @@ export function GroupOnboarding({
         onClose?.()
       } catch (err) {
         setError(
-          err instanceof Error ? err.message : 'No se pudo crear el grupo.'
+          errorMessage(err, 'No se pudo crear el grupo.')
         )
       } finally {
         setLoading(false)

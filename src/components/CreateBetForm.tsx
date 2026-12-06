@@ -15,6 +15,7 @@ import {
   computeClosesAtForDuration,
   formatClosesAtLabel,
 } from '../lib/betUtils'
+import { errorMessage } from '../lib/errors'
 
 interface BetTemplate {
   id: string
@@ -168,8 +169,9 @@ export function CreateBetForm({
       onSuccessRedirect()
     } catch (err) {
       setError(
-        err instanceof Error ? err.message : 'No se pudo crear la apuesta'
+        errorMessage(err, 'No se pudo crear la apuesta')
       )
+    } finally {
       setSubmitting(false)
     }
   }

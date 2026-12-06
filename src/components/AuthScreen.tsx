@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import { Loader2, Mail, Lock, Sparkles, ArrowRight } from 'lucide-react'
 import { isSupabaseConfigured, supabase } from '../lib/supabase'
 import { PENDING_JOIN_CODE_STORAGE_KEY } from '../hooks/usePirraSession'
@@ -75,6 +75,15 @@ export function AuthScreen({ pendingJoinCode }: AuthScreenProps) {
   const [infoMessage, setInfoMessage] = useState<string | null>(null)
 
   const isBusy = loading || googleLoading || resetLoading
+
+  useEffect(() => {
+    // Al volver con "atrás" desde Google (bfcache) el botón no debe quedarse bloqueado
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) setGoogleLoading(false)
+    }
+    window.addEventListener('pageshow', onPageShow)
+    return () => window.removeEventListener('pageshow', onPageShow)
+  }, [])
 
   const handleGoogleSignIn = async () => {
     setError(null)

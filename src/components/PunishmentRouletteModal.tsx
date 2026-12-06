@@ -14,6 +14,7 @@ import type { SpinStakeChooserResult } from '../hooks/useGroupRanking'
 import { launchConfetti } from '../lib/confetti'
 import type { Group, GroupMember } from '../types/database'
 import { MemberAvatar } from './MemberAvatar'
+import { errorMessage } from '../lib/errors'
 
 interface WheelColorSpec {
   fill: string
@@ -393,9 +394,7 @@ export function PunishmentRouletteModal({
       if (!isMountedRef.current) return
       setSpinning(false)
       setError(
-        err instanceof Error
-          ? err.message
-          : 'No se pudo obtener el sorteo oficial del grupo'
+        errorMessage(err, 'No se pudo obtener el sorteo oficial del grupo')
       )
       return
     }
@@ -567,11 +566,10 @@ export function PunishmentRouletteModal({
       onClose()
     } catch (err) {
       setError(
-        err instanceof Error
-          ? err.message
-          : 'No se pudo guardar el pacto semanal'
+        errorMessage(err, 'No se pudo guardar el pacto semanal')
       )
-      setSavingStake(false)
+    } finally {
+      if (isMountedRef.current) setSavingStake(false)
     }
   }
 

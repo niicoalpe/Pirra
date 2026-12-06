@@ -12,6 +12,7 @@ import { compressAvatarImage } from '../lib/imageUtils'
 import { supabase } from '../lib/supabase'
 import type { GroupMember } from '../types/database'
 import { MemberAvatar } from './MemberAvatar'
+import { errorMessage } from '../lib/errors'
 
 const AVATAR_EMOJIS = ['😎', '🔥', '🤡', '👑', '🍺', '🦊', '💀', '🎯'] as const
 
@@ -148,8 +149,9 @@ export function EditProfileModal({
           .catch(() => undefined)
       }
       setError(
-        err instanceof Error ? err.message : 'No se pudo actualizar tu perfil'
+        errorMessage(err, 'No se pudo actualizar tu perfil')
       )
+    } finally {
       setSubmitting(false)
     }
   }

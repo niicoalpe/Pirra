@@ -5,6 +5,7 @@ import {
   getPushPromptState,
   subscribeUserToPush,
 } from '../lib/pushNotifications'
+import { errorMessage as toErrorMessage } from '../lib/errors'
 
 const DISMISS_STORAGE_KEY = 'pirra_push_banner_dismissed'
 
@@ -56,9 +57,7 @@ export function PushPromptBanner({ userId }: PushPromptBannerProps) {
       setState('subscribed')
     } catch (err) {
       const message =
-        err instanceof Error
-          ? err.message
-          : 'No se pudieron activar los avisos.'
+        toErrorMessage(err, 'No se pudieron activar los avisos.')
       setErrorMessage(message)
       if (typeof Notification !== 'undefined' && Notification.permission === 'denied') {
         setState('denied')

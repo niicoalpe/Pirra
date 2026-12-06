@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { AlertCircle, Check, Coins, Flame, Loader2, X } from 'lucide-react'
 import type { Bet, BetOption } from '../types/database'
+import { errorMessage } from '../lib/errors'
 
 interface EmpirrarModalProps {
   bet: Bet
@@ -51,8 +52,9 @@ export function EmpirrarModal({
       onClose()
     } catch (err) {
       setError(
-        err instanceof Error ? err.message : 'No se pudo registrar tu apuesta'
+        errorMessage(err, 'No se pudo registrar tu apuesta')
       )
+    } finally {
       setSubmitting(false)
     }
   }

@@ -95,6 +95,7 @@ export function usePirraSession() {
   const [session, setSession] = useState<Session | null>(null)
   const [authLoading, setAuthLoading] = useState(true)
   const [groupsLoading, setGroupsLoading] = useState(false)
+  const [groupsError, setGroupsError] = useState<string | null>(null)
   const [memberships, setMemberships] = useState<GroupMembership[]>([])
   const [activeGroupId, setActiveGroupId] = useState<string | null>(() =>
     readStoredActiveGroupId()
@@ -115,6 +116,7 @@ export function usePirraSession() {
 
   const fetchMemberships = useCallback(async (userId: string) => {
     setGroupsLoading(true)
+    setGroupsError(null)
     try {
       const { data, error } = await supabase
         .from('group_members')
@@ -123,6 +125,7 @@ export function usePirraSession() {
 
       if (error) {
         console.error('Error cargando grupos:', error.message)
+        setGroupsError('No se pudieron cargar tus grupos. Revisa tu conexión.')
         return []
       }
 
@@ -171,6 +174,10 @@ export function usePirraSession() {
       }
 
       return valid
+    } catch (err) {
+      console.error('Error cargando grupos:', err)
+      setGroupsError('No se pudieron cargar tus grupos. Revisa tu conexión.')
+      return []
     } finally {
       setGroupsLoading(false)
     }
@@ -180,14 +187,20 @@ export function usePirraSession() {
   useEffect(() => {
     let mounted = true
 
-    supabase.auth.getSession().then(({ data }) => {
-      if (!mounted) return
-      setSession(data.session)
-      setAuthLoading(false)
-      if (data.session?.user) {
-        void fetchMemberships(data.session.user.id)
-      }
-    })
+    supabase.auth
+      .getSession()
+      .then(({ data }) => {
+        if (!mounted) return
+        setSession(data.session)
+        setAuthLoading(false)
+        if (data.session?.user) {
+          void fetchMemberships(data.session.user.id)
+        }
+      })
+      .catch((err: unknown) => {
+        console.error('Error recuperando la sesión:', err)
+        if (mounted) setAuthLoading(false)
+      })
 
     const {
       data: { subscription },
@@ -223,9 +236,12 @@ export function usePirraSession() {
     checkedWeekForGroupRef.current = activeGroupId
 
     let cancelled = false
-    supabase
-      .rpc('check_and_reset_week', { p_group_id: activeGroupId })
-      .then(({ data: didReset, error }) => {
+    void (async () => {
+      try {
+        const { data: didReset, error } = await supabase.rpc(
+          'check_and_reset_week',
+          { p_group_id: activeGroupId }
+        )
         if (cancelled) return
         if (error) {
           console.warn('No se pudo comprobar el reinicio semanal:', error.message)
@@ -234,7 +250,10 @@ export function usePirraSession() {
         if (didReset) {
           void fetchMemberships(user.id)
         }
-      })
+      } catch (err) {
+        console.warn('No se pudo comprobar el reinicio semanal:', err)
+      }
+    })()
 
     return () => {
       cancelled = true
@@ -303,7 +322,13 @@ export function usePirraSession() {
   }, [])
 
   const signOut = useCallback(async () => {
-    await supabase.auth.signOut()
+    try {
+      await supabase.auth.signOut()
+    } catch (err) {
+      // Sin red: cerramos la sesión local igualmente
+      console.warn('signOut remoto fallido, cerrando sesión local:', err)
+      await supabase.auth.signOut({ scope: 'local' }).catch(() => undefined)
+    }
     writeStoredActiveGroupId(null)
     setActiveGroupId(null)
     setMemberships([])
@@ -350,6 +375,7 @@ export function usePirraSession() {
     user,
     authLoading,
     groupsLoading,
+    groupsError,
     memberships,
     activeMembership,
     pendingJoinCode,

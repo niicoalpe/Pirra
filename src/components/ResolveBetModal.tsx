@@ -10,6 +10,7 @@ import {
 } from 'lucide-react'
 import { formatFileSize } from '../lib/imageUtils'
 import type { Bet, BetOption } from '../types/database'
+import { errorMessage } from '../lib/errors'
 
 interface ResolveBetModalProps {
   bet: Bet
@@ -89,8 +90,9 @@ export function ResolveBetModal({
       onClose()
     } catch (err) {
       setError(
-        err instanceof Error ? err.message : 'No se pudo resolver la apuesta'
+        errorMessage(err, 'No se pudo resolver la apuesta')
       )
+    } finally {
       setSubmitting(false)
     }
   }

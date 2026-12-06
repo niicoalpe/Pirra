@@ -10,6 +10,7 @@ import type {
   ReactionEmoji,
   Wager,
 } from '../types/database'
+import { errorMessage } from '../lib/errors'
 
 export interface CreateBetInput {
   title: string
@@ -164,7 +165,8 @@ let realtimeChannelSeq = 0
 export function useGroupBets(
   groupId: string | null,
   userId: string | null,
-  onRealtimeBetResolved?: () => void
+  onRealtimeBetResolved?: () => void,
+  onReactionError?: () => void
 ) {
   const [bets, setBets] = useState<EnrichedBet[]>([])
   const [loadedKey, setLoadedKey] = useState<string | null>(null)
@@ -206,9 +208,7 @@ export function useGroupBets(
           if (cancelled || requestId !== latestRequestId) return
           if (!silent) {
             setError(
-              err instanceof Error
-                ? err.message
-                : 'No se pudieron cargar las apuestas'
+              errorMessage(err, 'No se pudieron cargar las apuestas')
             )
             setLoadedKey(currentKey)
           }
@@ -304,7 +304,7 @@ export function useGroupBets(
       setLoadedKey(currentKey)
     } catch (err) {
       setError(
-        err instanceof Error ? err.message : 'No se pudieron cargar las apuestas'
+        errorMessage(err, 'No se pudieron cargar las apuestas')
       )
     } finally {
       setRefreshing(false)
@@ -481,6 +481,7 @@ export function useGroupBets(
           }
         } catch {
           // Revert optimistic delete
+          onReactionError?.()
           setBets((prev) =>
             prev.map((item) => {
               if (item.bet.id !== betId) return item
@@ -557,6 +558,7 @@ export function useGroupBets(
           }
         } catch {
           // Revert optimistic insert
+          onReactionError?.()
           setBets((prev) =>
             prev.map((item) =>
               item.bet.id !== betId
@@ -574,7 +576,7 @@ export function useGroupBets(
         }
       }
     },
-    [userId]
+    [userId, onReactionError]
   )
 
   const currentBets = useMemo(
