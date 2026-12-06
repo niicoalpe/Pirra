@@ -5,12 +5,14 @@ import {
   Coins,
   Copy,
   Download,
+  HelpCircle,
   LogOut,
   MessageCircle,
   Plus,
   UserPen,
 } from 'lucide-react'
 import type { GroupMembership } from '../hooks/usePirraSession'
+import { isIosDevice } from '../lib/pushNotifications'
 import {
   buildWhatsAppShareMessage,
   copyTextToClipboard,
@@ -25,6 +27,7 @@ interface HeaderProps {
   onSelectGroup: (groupId: string) => void
   onOpenGroupModal: () => void
   onOpenEditProfile: () => void
+  onOpenHowItWorks?: () => void
   canInstallApp?: boolean
   onInstallApp?: () => void
   onSignOut: () => Promise<void>
@@ -36,6 +39,7 @@ export function Header({
   onSelectGroup,
   onOpenGroupModal,
   onOpenEditProfile,
+  onOpenHowItWorks,
   canInstallApp = false,
   onInstallApp,
   onSignOut,
@@ -201,7 +205,21 @@ export function Header({
                 <span>Crear o unirse a grupo</span>
               </button>
 
-              {canInstallApp && onInstallApp && (
+              {onOpenHowItWorks && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen(false)
+                    onOpenHowItWorks()
+                  }}
+                  className="w-full flex items-center gap-2 px-2.5 py-2 rounded-xl text-xs font-semibold text-zinc-200 hover:bg-zinc-800/80 transition-colors"
+                >
+                  <HelpCircle className="w-3.5 h-3.5 text-lime-400" />
+                  <span>¿Cómo funciona?</span>
+                </button>
+              )}
+
+              {canInstallApp && onInstallApp && !isIosDevice() && (
                 <button
                   type="button"
                   onClick={() => {

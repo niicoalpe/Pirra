@@ -4,6 +4,7 @@ import {
   Check,
   Download,
   Flame,
+  HelpCircle,
   Loader2,
   MessageCircle,
   Plus,
@@ -14,6 +15,7 @@ import {
 } from 'lucide-react'
 import { type EnrichedBet, useNow } from '../hooks/useGroupBets'
 import { getOptionLabel } from '../lib/betUtils'
+import { isIosDevice } from '../lib/pushNotifications'
 import { buildWhatsAppShareMessage, shareOnWhatsApp } from '../lib/shareUtils'
 import type {
   Bet,
@@ -56,6 +58,7 @@ interface BetsFeedProps {
   onBalanceChanged: () => Promise<void>
   onToast?: (message: string) => void
   onGoToCreate?: () => void
+  onOpenHowItWorks?: () => void
   canInstallApp?: boolean
   onInstallApp?: () => void
 }
@@ -76,6 +79,7 @@ export function BetsFeed({
   onBalanceChanged,
   onToast,
   onGoToCreate,
+  onOpenHowItWorks,
   canInstallApp = false,
   onInstallApp,
 }: BetsFeedProps) {
@@ -230,7 +234,10 @@ export function BetsFeed({
       <PushPromptBanner userId={userId} />
 
       {/* Píldora discreta para instalar Pirra como app */}
-      {canInstallApp && onInstallApp && !installBannerDismissed && (
+      {canInstallApp &&
+        onInstallApp &&
+        !installBannerDismissed &&
+        !isIosDevice() && (
         <div className="rounded-full bg-zinc-900/90 border border-lime-400/30 pl-3.5 pr-1.5 py-1.5 flex items-center justify-between gap-2 shadow-sm">
           <button
             type="button"
@@ -404,6 +411,19 @@ export function BetsFeed({
               )}
             </div>
           </div>
+
+          {onOpenHowItWorks && (
+            <div className="pt-0.5 flex justify-center">
+              <button
+                type="button"
+                onClick={onOpenHowItWorks}
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-zinc-400 hover:text-lime-400 transition-colors"
+              >
+                <HelpCircle className="w-3.5 h-3.5" />
+                <span>¿Cómo funciona?</span>
+              </button>
+            </div>
+          )}
         </div>
       ) : displayedBets.length === 0 ? (
         <div className="rounded-2xl bg-zinc-900/60 border border-zinc-800/70 px-5 py-10 text-center space-y-3">

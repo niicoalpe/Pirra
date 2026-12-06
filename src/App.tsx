@@ -12,6 +12,7 @@ import { CreateBetForm } from './components/CreateBetForm'
 import { RankingTab } from './components/RankingTab'
 import { Toast } from './components/Toast'
 import { EditProfileModal } from './components/EditProfileModal'
+import { HowItWorksModal } from './components/HowItWorksModal'
 import { IosInstallModal } from './components/IosInstallModal'
 import { PasswordRecoveryModal } from './components/PasswordRecoveryModal'
 
@@ -42,6 +43,7 @@ export function App() {
   const [activeTab, setActiveTab] = useState<Tab>('apuestas')
   const [showGroupModal, setShowGroupModal] = useState(false)
   const [showEditProfileModal, setShowEditProfileModal] = useState(false)
+  const [showHowItWorksModal, setShowHowItWorksModal] = useState(false)
   const [toast, setToast] = useState<{ id: number; message: string } | null>(
     null
   )
@@ -166,6 +168,7 @@ export function App() {
           onSelectGroup={selectGroup}
           onOpenGroupModal={() => setShowGroupModal(true)}
           onOpenEditProfile={() => setShowEditProfileModal(true)}
+          onOpenHowItWorks={() => setShowHowItWorksModal(true)}
           canInstallApp={canInstall}
           onInstallApp={() => {
             void promptInstall()
@@ -192,6 +195,7 @@ export function App() {
               onBalanceChanged={handleBalanceChanged}
               onToast={showToast}
               onGoToCreate={() => setActiveTab('crear')}
+              onOpenHowItWorks={() => setShowHowItWorksModal(true)}
               canInstallApp={canInstall}
               onInstallApp={() => {
                 void promptInstall()
@@ -329,6 +333,10 @@ export function App() {
             showToast('✅ Perfil actualizado')
           }}
         />
+      )}
+
+      {showHowItWorksModal && (
+        <HowItWorksModal onClose={() => setShowHowItWorksModal(false)} />
       )}
 
       {showIosModal && <IosInstallModal onClose={closeIosModal} />}
