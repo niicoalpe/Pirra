@@ -35,6 +35,7 @@ import {
   shareOnWhatsApp,
 } from '../lib/shareUtils'
 import { celebrateWonBet } from '../lib/confetti'
+import { MemberAvatar } from './MemberAvatar'
 import { ShareCardButton } from './ShareCardButton'
 
 interface BetCardProps {
@@ -66,6 +67,7 @@ export function BetCard({
     bet,
     creatorNickname,
     creatorAvatarEmoji,
+    creatorAvatarUrl,
     wagers,
     myWager,
     participantCount,
@@ -169,13 +171,12 @@ export function BetCard({
         {/* Cabecera resuelta */}
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
-            <div className="w-7 h-7 rounded-full bg-zinc-800 border border-zinc-700 flex items-center justify-center text-xs font-bold text-zinc-200 shrink-0">
-              {creatorAvatarEmoji ? (
-                <span className="text-sm leading-none">{creatorAvatarEmoji}</span>
-              ) : (
-                creatorNickname[0]?.toUpperCase() ?? 'P'
-              )}
-            </div>
+            <MemberAvatar
+              nickname={creatorNickname}
+              avatarUrl={creatorAvatarUrl}
+              avatarEmoji={creatorAvatarEmoji}
+              size="md"
+            />
             <div className="min-w-0">
               <p className="text-xs font-semibold text-zinc-300 truncate">
                 @{creatorNickname}
@@ -376,11 +377,12 @@ export function BetCard({
                     }`}
                   >
                     <div className="flex items-center gap-2 min-w-0">
-                      {w.avatarEmoji && (
-                        <span className="text-xs leading-none shrink-0">
-                          {w.avatarEmoji}
-                        </span>
-                      )}
+                      <MemberAvatar
+                        nickname={w.nickname}
+                        avatarUrl={w.avatarUrl}
+                        avatarEmoji={w.avatarEmoji}
+                        size="xs"
+                      />
                       <span className="font-semibold text-zinc-200 truncate">
                         {w.nickname}
                         {isMe && (
@@ -419,7 +421,7 @@ export function BetCard({
     <article
       className={
         isFeaturedDaily
-          ? 'relative overflow-hidden rounded-3xl p-4 space-y-3.5 bg-gradient-to-br from-amber-500/15 via-zinc-900/95 to-lime-500/10 border border-amber-400/40 shadow-[0_0_32px_rgba(251,191,36,0.12)]'
+          ? 'relative overflow-hidden rounded-3xl p-4 space-y-3.5 bg-gradient-to-br from-amber-500/15 via-zinc-900/95 to-lime-500/10 border border-amber-400/40 shadow-[0_4px_16px_rgba(251,191,36,0.08)]'
           : 'bg-zinc-900/90 border border-zinc-800/80 rounded-2xl p-4 space-y-3.5 shadow-lg shadow-black/30'
       }
     >
@@ -435,7 +437,7 @@ export function BetCard({
             </span>
           </div>
 
-          <span className="inline-flex items-center gap-1 rounded-full bg-amber-400/20 border border-amber-300/40 px-2.5 py-1 text-[11px] font-black text-amber-200 shadow-[0_0_16px_rgba(251,191,36,0.2)]">
+          <span className="inline-flex items-center gap-1 rounded-full bg-amber-400/20 border border-amber-300/40 px-2.5 py-1 text-[11px] font-black text-amber-200 shadow-[0_2px_8px_rgba(251,191,36,0.14)]">
             {bonusLabel}
           </span>
         </div>
@@ -444,13 +446,12 @@ export function BetCard({
       {/* Meta superior: creador + cuenta atrás */}
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
-          <div className="w-7 h-7 rounded-full bg-zinc-800 border border-zinc-700 flex items-center justify-center text-xs font-bold text-zinc-200 shrink-0">
-            {creatorAvatarEmoji ? (
-              <span className="text-sm leading-none">{creatorAvatarEmoji}</span>
-            ) : (
-              creatorNickname[0]?.toUpperCase() ?? 'P'
-            )}
-          </div>
+          <MemberAvatar
+            nickname={creatorNickname}
+            avatarUrl={creatorAvatarUrl}
+            avatarEmoji={creatorAvatarEmoji}
+            size="md"
+          />
           <div className="min-w-0">
             <p className="text-xs font-semibold text-zinc-300 truncate">
               @{creatorNickname}
@@ -581,7 +582,7 @@ export function BetCard({
               <button
                 type="button"
                 onClick={() => onEmpirrar(bet)}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-lime-400 hover:bg-lime-300 active:scale-[0.98] text-zinc-950 font-black text-xs px-4 py-2.5 transition-all shadow-[0_0_20px_rgba(163,230,53,0.3)]"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-lime-400 hover:bg-lime-300 active:scale-[0.98] text-zinc-950 font-black text-xs px-4 py-2.5 transition-all shadow-[0_2px_10px_rgba(163,230,53,0.18)]"
               >
                 <Flame className="w-3.5 h-3.5" />
                 <span>Empirrar</span>
@@ -622,7 +623,7 @@ export function BetCard({
             <div
               className={`rounded-xl border p-3 space-y-1.5 ${
                 myWager?.chosen_option === 'A'
-                  ? 'bg-lime-400/15 border-lime-400 shadow-[0_0_16px_rgba(163,230,53,0.14)]'
+                  ? 'bg-lime-400/15 border-lime-400 shadow-[0_2px_8px_rgba(163,230,53,0.1)]'
                   : 'bg-lime-400/5 border-lime-400/25'
               }`}
             >
@@ -655,7 +656,7 @@ export function BetCard({
             <div
               className={`rounded-xl border p-3 space-y-1.5 ${
                 myWager?.chosen_option === 'B'
-                  ? 'bg-rose-500/15 border-rose-500 shadow-[0_0_16px_rgba(244,63,94,0.14)]'
+                  ? 'bg-rose-500/15 border-rose-500 shadow-[0_2px_8px_rgba(244,63,94,0.1)]'
                   : 'bg-rose-500/5 border-rose-500/25'
               }`}
             >
@@ -737,15 +738,12 @@ export function BetCard({
                     }`}
                   >
                     <div className="flex items-center gap-2 min-w-0">
-                      <span className="w-6 h-6 rounded-full bg-zinc-800 border border-zinc-700 flex items-center justify-center text-[10px] font-bold text-zinc-200 shrink-0">
-                        {w.avatarEmoji ? (
-                          <span className="text-xs leading-none">
-                            {w.avatarEmoji}
-                          </span>
-                        ) : (
-                          w.nickname[0]?.toUpperCase() ?? 'C'
-                        )}
-                      </span>
+                      <MemberAvatar
+                        nickname={w.nickname}
+                        avatarUrl={w.avatarUrl}
+                        avatarEmoji={w.avatarEmoji}
+                        size="sm"
+                      />
                       <span className="font-semibold text-zinc-100 truncate">
                         {w.nickname}
                         {isMe && (

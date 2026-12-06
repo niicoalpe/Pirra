@@ -21,12 +21,14 @@ export interface CreateBetInput {
 export interface WagerWithMember extends Wager {
   nickname: string
   avatarEmoji: string | null
+  avatarUrl: string | null
 }
 
 export interface EnrichedBet {
   bet: Bet
   creatorNickname: string
   creatorAvatarEmoji: string | null
+  creatorAvatarUrl: string | null
   wagers: WagerWithMember[]
   myWager: WagerWithMember | null
   participantCount: number
@@ -135,6 +137,7 @@ async function queryGroupBets(
         ...w,
         nickname: wagerMember?.nickname ?? 'Colega',
         avatarEmoji: wagerMember?.avatar_emoji ?? null,
+        avatarUrl: wagerMember?.avatar_url ?? null,
       }
       const list = wagersByBetId.get(w.bet_id)
       if (list) {
@@ -168,6 +171,7 @@ async function queryGroupBets(
       bet,
       creatorNickname: creatorMember?.nickname ?? 'Pirra',
       creatorAvatarEmoji: creatorMember?.avatar_emoji ?? null,
+      creatorAvatarUrl: creatorMember?.avatar_url ?? null,
       wagers: betWagers,
       myWager,
       participantCount,

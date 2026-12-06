@@ -17,6 +17,7 @@ import {
   getGroupInviteUrl,
   shareOnWhatsApp,
 } from '../lib/shareUtils'
+import { MemberAvatar } from './MemberAvatar'
 
 interface HeaderProps {
   activeMembership: GroupMembership
@@ -99,7 +100,7 @@ export function Header({
           aria-expanded={menuOpen}
           className="flex items-center gap-2.5 min-w-0 rounded-xl pr-2 py-0.5 hover:bg-zinc-900/80 transition-colors"
         >
-          <div className="w-8 h-8 rounded-xl bg-lime-400 text-zinc-950 font-black text-lg flex items-center justify-center shrink-0 shadow-[0_0_20px_rgba(163,230,53,0.35)]">
+          <div className="w-8 h-8 rounded-xl bg-lime-400 text-zinc-950 font-black text-lg flex items-center justify-center shrink-0 shadow-[0_2px_10px_rgba(163,230,53,0.2)]">
             P
           </div>
           <div className="min-w-0 text-left">
@@ -113,10 +114,17 @@ export function Header({
                 }`}
               />
             </div>
-            <p className="text-[11px] text-zinc-500 truncate leading-none mt-0.5">
-              {member.avatar_emoji ? `${member.avatar_emoji} ` : ''}@
-              {member.nickname}
-            </p>
+            <div className="flex items-center gap-1.5 mt-0.5 min-w-0">
+              <MemberAvatar
+                nickname={member.nickname}
+                avatarUrl={member.avatar_url}
+                avatarEmoji={member.avatar_emoji}
+                size="xs"
+              />
+              <p className="text-[11px] text-zinc-500 truncate leading-none">
+                @{member.nickname}
+              </p>
+            </div>
           </div>
         </button>
 
@@ -143,17 +151,22 @@ export function Header({
                         : 'text-zinc-200 hover:bg-zinc-800/80'
                     }`}
                   >
-                    <div className="min-w-0">
-                      <p className="text-xs font-bold truncate">
-                        {m.group.name}
-                      </p>
-                      <p className="text-[11px] text-zinc-500 truncate">
-                        {m.member.avatar_emoji
-                          ? `${m.member.avatar_emoji} `
-                          : ''}
-                        @{m.member.nickname} ·{' '}
-                        {m.member.balance.toLocaleString('es-ES')} monedas
-                      </p>
+                    <div className="min-w-0 flex items-center gap-2">
+                      <MemberAvatar
+                        nickname={m.member.nickname}
+                        avatarUrl={m.member.avatar_url}
+                        avatarEmoji={m.member.avatar_emoji}
+                        size="sm"
+                      />
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold truncate">
+                          {m.group.name}
+                        </p>
+                        <p className="text-[11px] text-zinc-500 truncate">
+                          @{m.member.nickname} ·{' '}
+                          {m.member.balance.toLocaleString('es-ES')} monedas
+                        </p>
+                      </div>
                     </div>
                     {isActive && (
                       <Check className="w-4 h-4 text-lime-400 shrink-0" />

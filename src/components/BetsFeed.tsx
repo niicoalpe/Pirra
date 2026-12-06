@@ -372,7 +372,7 @@ export function BetsFeed({
               <button
                 type="button"
                 onClick={() => void handleInviteWhatsApp()}
-                className="w-full py-2.5 px-3.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 active:scale-[0.99] text-zinc-950 font-black text-xs flex items-center justify-center gap-2 transition-all shadow-[0_0_18px_rgba(16,185,129,0.22)]"
+                className="w-full py-2.5 px-3.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 active:scale-[0.99] text-zinc-950 font-black text-xs flex items-center justify-center gap-2 transition-all shadow-[0_2px_10px_rgba(16,185,129,0.16)]"
               >
                 {inviteCopied ? (
                   <>
@@ -396,7 +396,7 @@ export function BetsFeed({
                 <button
                   type="button"
                   onClick={onGoToCreate}
-                  className="w-full py-2.5 px-3.5 rounded-xl bg-lime-400 hover:bg-lime-300 active:scale-[0.99] text-zinc-950 font-black text-xs flex items-center justify-center gap-1.5 transition-all shadow-[0_0_18px_rgba(163,230,53,0.22)]"
+                  className="w-full py-2.5 px-3.5 rounded-xl bg-lime-400 hover:bg-lime-300 active:scale-[0.99] text-zinc-950 font-black text-xs flex items-center justify-center gap-1.5 transition-all shadow-[0_2px_10px_rgba(163,230,53,0.16)]"
                 >
                   <Plus className="w-4 h-4 stroke-[2.5]" />
                   <span>Crear primera apuesta</span>

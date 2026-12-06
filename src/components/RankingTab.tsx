@@ -24,6 +24,7 @@ import {
   shareOnWhatsApp,
 } from '../lib/shareUtils'
 import type { Group, GroupMember, WeeklyHistory } from '../types/database'
+import { MemberAvatar } from './MemberAvatar'
 import { ShareCardButton } from './ShareCardButton'
 
 const RESCUE_COOLDOWN_MS = 24 * 60 * 60 * 1000
@@ -424,16 +425,15 @@ export function RankingTab({
                     {pos}
                   </span>
 
+                  <MemberAvatar
+                    nickname={member.nickname}
+                    avatarUrl={member.avatar_url}
+                    avatarEmoji={member.avatar_emoji}
+                    size="md"
+                  />
+
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5 flex-wrap">
-                      {member.avatar_emoji && (
-                        <span
-                          aria-hidden="true"
-                          className="text-base leading-none shrink-0"
-                        >
-                          {member.avatar_emoji}
-                        </span>
-                      )}
                       <p className="text-sm font-bold text-zinc-100 truncate">
                         @{member.nickname}
                       </p>

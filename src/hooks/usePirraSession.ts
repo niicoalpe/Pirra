@@ -136,6 +136,7 @@ export function usePirraSession() {
             user_id: row.user_id,
             nickname: row.nickname,
             avatar_emoji: row.avatar_emoji ?? null,
+            avatar_url: row.avatar_url ?? null,
             balance: row.balance,
             last_rescue_at: row.last_rescue_at,
           },
@@ -314,7 +315,8 @@ export function usePirraSession() {
     async (
       groupId: string,
       nickname: string,
-      avatarEmoji: string | null
+      avatarEmoji: string | null,
+      avatarUrl: string | null = null
     ): Promise<GroupMember> => {
       if (!user) throw new Error('Debes iniciar sesión primero')
 
@@ -322,6 +324,7 @@ export function usePirraSession() {
         p_group_id: groupId,
         p_nickname: nickname.trim(),
         p_avatar_emoji: avatarEmoji ? avatarEmoji.trim() : null,
+        p_avatar_url: avatarUrl ? avatarUrl.trim() : null,
       })
 
       if (error) throw new Error(error.message)

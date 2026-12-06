@@ -1,6 +1,17 @@
-import { useEffect, useState } from 'react'
-import { AlertCircle, Check, Loader2, UserPen, X } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import {
+  AlertCircle,
+  Camera,
+  Check,
+  Loader2,
+  Trash2,
+  UserPen,
+  X,
+} from 'lucide-react'
+import { compressAvatarImage } from '../lib/imageUtils'
+import { supabase } from '../lib/supabase'
 import type { GroupMember } from '../types/database'
+import { MemberAvatar } from './MemberAvatar'
 
 const AVATAR_EMOJIS = ['😎', '🔥', '🤡', '👑', '🍺', '🦊', '💀', '🎯'] as const
 
@@ -8,7 +19,11 @@ interface EditProfileModalProps {
   groupName: string
   member: GroupMember
   onClose: () => void
-  onSave: (nickname: string, avatarEmoji: string | null) => Promise<void>
+  onSave: (
+    nickname: string,
+    avatarEmoji: string | null,
+    avatarUrl: string | null
+  ) => Promise<void>
 }
 
 export function EditProfileModal({
@@ -21,8 +36,14 @@ export function EditProfileModal({
   const [selectedEmoji, setSelectedEmoji] = useState<string | null>(
     member.avatar_emoji ?? null
   )
+  const [avatarUrl, setAvatarUrl] = useState<string | null>(
+    member.avatar_url ?? null
+  )
+  const [pendingFile, setPendingFile] = useState<File | null>(null)
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const fileInputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -34,9 +55,47 @@ export function EditProfileModal({
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [onClose, submitting])
 
+  useEffect(() => {
+    return () => {
+      if (previewUrl) {
+        URL.revokeObjectURL(previewUrl)
+      }
+    }
+  }, [previewUrl])
+
   const trimmedNickname = nickname.trim()
   const isNicknameValid =
     trimmedNickname.length >= 1 && trimmedNickname.length <= 24
+  const effectiveAvatarUrl = previewUrl ?? avatarUrl
+
+  const handleSelectPhoto = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file) return
+
+    if (!file.type.startsWith('image/')) {
+      setError('Selecciona un archivo de imagen válido')
+      return
+    }
+
+    if (previewUrl) {
+      URL.revokeObjectURL(previewUrl)
+    }
+
+    setPendingFile(file)
+    setPreviewUrl(URL.createObjectURL(file))
+    setError(null)
+  }
+
+  const handleRemovePhoto = () => {
+    if (previewUrl) {
+      URL.revokeObjectURL(previewUrl)
+    }
+    setPendingFile(null)
+    setPreviewUrl(null)
+    setAvatarUrl(null)
+    setError(null)
+  }
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -49,10 +108,45 @@ export function EditProfileModal({
 
     setSubmitting(true)
     setError(null)
+
+    let uploadedPath: string | null = null
+    let finalAvatarUrl: string | null = avatarUrl
+
     try {
-      await onSave(trimmedNickname, selectedEmoji)
+      if (pendingFile) {
+        const compressed = await compressAvatarImage(pendingFile, 256, 0.82)
+        uploadedPath = `${member.user_id}/${member.group_id}-${Date.now()}.jpg`
+
+        const { error: uploadError } = await supabase.storage
+          .from('avatars')
+          .upload(uploadedPath, compressed.blob, {
+            contentType: compressed.contentType,
+            cacheControl: '3600',
+            upsert: true,
+          })
+
+        if (uploadError) {
+          throw new Error(
+            `No se pudo subir la foto de perfil: ${uploadError.message}`
+          )
+        }
+
+        const { data: publicUrlData } = supabase.storage
+          .from('avatars')
+          .getPublicUrl(uploadedPath)
+
+        finalAvatarUrl = publicUrlData.publicUrl
+      }
+
+      await onSave(trimmedNickname, selectedEmoji, finalAvatarUrl)
       onClose()
     } catch (err) {
+      if (uploadedPath) {
+        await supabase.storage
+          .from('avatars')
+          .remove([uploadedPath])
+          .catch(() => undefined)
+      }
       setError(
         err instanceof Error ? err.message : 'No se pudo actualizar tu perfil'
       )
@@ -72,7 +166,7 @@ export function EditProfileModal({
         }
       }}
     >
-      <div className="w-full max-w-md rounded-t-3xl sm:rounded-3xl bg-zinc-900 border-t sm:border border-zinc-800 shadow-2xl shadow-black/80 overflow-hidden animate-in fade-in slide-in-from-bottom-4 duration-200">
+      <div className="w-full max-w-md max-h-[92dvh] overflow-y-auto rounded-t-3xl sm:rounded-3xl bg-zinc-900 border-t sm:border border-zinc-800 shadow-2xl shadow-black/80 animate-in fade-in slide-in-from-bottom-4 duration-200">
         {/* Handle visual móvil */}
         <div className="flex justify-center pt-2.5 pb-1 sm:hidden">
           <div className="w-10 h-1 rounded-full bg-zinc-700" />
@@ -109,25 +203,62 @@ export function EditProfileModal({
         </div>
 
         <form onSubmit={(e) => void handleSubmit(e)} className="p-5 space-y-5">
-          {/* Vista previa */}
-          <div className="flex items-center gap-3 rounded-2xl bg-zinc-950/80 border border-zinc-800/90 px-3.5 py-3">
-            <div className="w-10 h-10 rounded-full bg-zinc-800 border border-zinc-700 flex items-center justify-center text-lg font-bold text-zinc-100 shrink-0">
-              {selectedEmoji ? (
-                <span className="leading-none">{selectedEmoji}</span>
-              ) : (
-                <span className="text-sm">
-                  {(trimmedNickname[0] ?? member.nickname[0] ?? 'P').toUpperCase()}
-                </span>
-              )}
+          {/* Vista previa + botones de foto */}
+          <div className="rounded-2xl bg-zinc-950/80 border border-zinc-800/90 p-3.5 space-y-3">
+            <div className="flex items-center gap-3">
+              <MemberAvatar
+                nickname={trimmedNickname || member.nickname}
+                avatarUrl={effectiveAvatarUrl}
+                avatarEmoji={selectedEmoji}
+                size="lg"
+              />
+              <div className="min-w-0 flex-1">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-zinc-500">
+                  Así te verán tus colegas
+                </p>
+                <p className="text-sm font-bold text-zinc-100 truncate">
+                  @{trimmedNickname || member.nickname}
+                </p>
+                <p className="text-[11px] text-zinc-500 mt-0.5">
+                  {effectiveAvatarUrl
+                    ? 'Foto de perfil activa'
+                    : selectedEmoji
+                      ? `Usando emoji ${selectedEmoji}`
+                      : 'Usando inicial de tu apodo'}
+                </p>
+              </div>
             </div>
-            <div className="min-w-0">
-              <p className="text-[10px] font-bold uppercase tracking-wider text-zinc-500">
-                Así te verán tus colegas
-              </p>
-              <p className="text-sm font-bold text-zinc-100 truncate">
-                {selectedEmoji ? `${selectedEmoji} ` : ''}@
-                {trimmedNickname || member.nickname}
-              </p>
+
+            <div className="flex items-center gap-2">
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*"
+                onChange={handleSelectPhoto}
+                disabled={submitting}
+                className="hidden"
+              />
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                disabled={submitting}
+                className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 border border-zinc-700/80 px-3 py-2 text-xs font-bold text-zinc-100 transition-colors disabled:opacity-50"
+              >
+                <Camera className="w-3.5 h-3.5 text-lime-400" />
+                <span>{effectiveAvatarUrl ? 'Cambiar foto' : 'Subir foto'}</span>
+              </button>
+
+              {effectiveAvatarUrl && (
+                <button
+                  type="button"
+                  onClick={handleRemovePhoto}
+                  disabled={submitting}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 px-3 py-2 text-xs font-bold text-rose-300 transition-colors disabled:opacity-50"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Quitar</span>
+                </button>
+              )}
             </div>
           </div>
 
@@ -162,9 +293,16 @@ export function EditProfileModal({
 
           {/* Selector rápido de emoji */}
           <div className="space-y-2">
-            <p className="text-xs font-bold uppercase tracking-wider text-zinc-400">
-              Emoji de avatar
-            </p>
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-xs font-bold uppercase tracking-wider text-zinc-400">
+                Emoji de avatar
+              </p>
+              {effectiveAvatarUrl && (
+                <span className="text-[10px] text-zinc-500">
+                  La foto tiene prioridad
+                </span>
+              )}
+            </div>
             <div className="grid grid-cols-5 gap-2">
               {AVATAR_EMOJIS.map((emoji) => {
                 const isSelected = selectedEmoji === emoji
@@ -178,7 +316,7 @@ export function EditProfileModal({
                     aria-pressed={isSelected}
                     className={`h-11 rounded-xl border text-xl flex items-center justify-center transition-all active:scale-95 ${
                       isSelected
-                        ? 'bg-lime-400/20 border-lime-400 shadow-[0_0_14px_rgba(163,230,53,0.25)]'
+                        ? 'bg-lime-400/20 border-lime-400 shadow-[0_0_12px_rgba(163,230,53,0.18)]'
                         : 'bg-zinc-950/80 border-zinc-800 hover:border-zinc-700 hover:bg-zinc-800/70'
                     }`}
                   >
@@ -195,7 +333,7 @@ export function EditProfileModal({
                 aria-pressed={selectedEmoji === null}
                 className={`h-11 rounded-xl border text-[11px] font-bold flex items-center justify-center transition-all active:scale-95 ${
                   selectedEmoji === null
-                    ? 'bg-lime-400/20 border-lime-400 text-lime-300 shadow-[0_0_14px_rgba(163,230,53,0.2)]'
+                    ? 'bg-lime-400/20 border-lime-400 text-lime-300 shadow-[0_0_12px_rgba(163,230,53,0.15)]'
                     : 'bg-zinc-950/80 border-zinc-800 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
                 }`}
               >
@@ -224,7 +362,7 @@ export function EditProfileModal({
             <button
               type="submit"
               disabled={submitting || !isNicknameValid}
-              className="flex-1 rounded-xl bg-lime-400 hover:bg-lime-300 active:scale-[0.99] text-zinc-950 font-black text-sm py-3 px-4 flex items-center justify-center gap-2 transition-all disabled:opacity-50 shadow-[0_0_20px_rgba(163,230,53,0.25)]"
+              className="flex-1 rounded-xl bg-lime-400 hover:bg-lime-300 active:scale-[0.99] text-zinc-950 font-black text-sm py-3 px-4 flex items-center justify-center gap-2 transition-all disabled:opacity-50 shadow-sm shadow-lime-400/20"
             >
               {submitting ? (
                 <>

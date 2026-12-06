@@ -194,17 +194,17 @@ export function AuthScreen({ pendingJoinCode }: AuthScreenProps) {
       <div className="w-full max-w-md space-y-6">
         {/* Branding */}
         <div className="flex flex-col items-center text-center space-y-3">
-          <div className="w-14 h-14 rounded-2xl bg-lime-400 text-zinc-950 font-black text-3xl flex items-center justify-center shadow-[0_0_32px_rgba(163,230,53,0.4)]">
+          <div className="w-14 h-14 rounded-2xl bg-lime-400 text-zinc-950 font-black text-3xl flex items-center justify-center shadow-[0_4px_16px_rgba(163,230,53,0.24)]">
             P
           </div>
           <div className="flex items-baseline gap-2">
             <h1 className="text-3xl font-black tracking-wider text-zinc-50">
               PIRRA
             </h1>
-            <span className="w-2.5 h-2.5 rounded-full bg-rose-500 shadow-[0_0_12px_rgba(244,63,94,0.85)]" />
+            <span className="w-2.5 h-2.5 rounded-full bg-rose-500 shadow-[0_0_8px_rgba(244,63,94,0.65)]" />
           </div>
           <p className="text-sm text-zinc-400">
-            Apuestas sociales entre colegas. Sin dinero real, solo pique sano.
+            El &quot;Te apuesto lo que quieras&quot; por fin tiene castigo.
           </p>
         </div>
 
@@ -369,7 +369,7 @@ export function AuthScreen({ pendingJoinCode }: AuthScreenProps) {
             <button
               type="submit"
               disabled={isBusy}
-              className="w-full py-3 rounded-xl bg-lime-400 hover:bg-lime-300 disabled:opacity-60 disabled:cursor-not-allowed text-zinc-950 font-black text-sm tracking-wide transition-colors shadow-[0_0_24px_rgba(163,230,53,0.25)] flex items-center justify-center gap-2"
+              className="w-full py-3 rounded-xl bg-lime-400 hover:bg-lime-300 disabled:opacity-60 disabled:cursor-not-allowed text-zinc-950 font-black text-sm tracking-wide transition-colors shadow-[0_2px_12px_rgba(163,230,53,0.18)] flex items-center justify-center gap-2"
             >
               {loading ? (
                 <>

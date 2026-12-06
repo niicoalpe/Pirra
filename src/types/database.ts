@@ -57,6 +57,7 @@ export type Database = {
           user_id: string
           nickname: string
           avatar_emoji: string | null
+          avatar_url: string | null
           balance: number
           last_rescue_at: string | null
         }
@@ -66,6 +67,7 @@ export type Database = {
           user_id: string
           nickname: string
           avatar_emoji?: string | null
+          avatar_url?: string | null
           balance?: number
           last_rescue_at?: string | null
         }
@@ -75,6 +77,7 @@ export type Database = {
           user_id?: string
           nickname?: string
           avatar_emoji?: string | null
+          avatar_url?: string | null
           balance?: number
           last_rescue_at?: string | null
         }
@@ -361,6 +364,7 @@ export type Database = {
           p_group_id: string
           p_nickname: string
           p_avatar_emoji?: string | null
+          p_avatar_url?: string | null
         }
         Returns: Database['public']['Tables']['group_members']['Row']
       }

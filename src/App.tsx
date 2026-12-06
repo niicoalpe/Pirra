@@ -112,7 +112,7 @@ export function App() {
   if (authLoading || (user && groupsLoading && memberships.length === 0)) {
     return (
       <div className="min-h-dvh bg-zinc-950 text-zinc-100 flex flex-col items-center justify-center gap-3">
-        <div className="w-12 h-12 rounded-2xl bg-lime-400 text-zinc-950 font-black text-2xl flex items-center justify-center shadow-[0_0_24px_rgba(163,230,53,0.35)]">
+        <div className="w-12 h-12 rounded-2xl bg-lime-400 text-zinc-950 font-black text-2xl flex items-center justify-center shadow-[0_2px_12px_rgba(163,230,53,0.22)]">
           P
         </div>
         <Loader2 className="w-5 h-5 text-lime-400 animate-spin" />
@@ -230,7 +230,7 @@ export function App() {
         {/* Barra de navegación inferior fija */}
         <nav
           aria-label="Navegación principal"
-          className="fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-md z-30 bg-zinc-950/90 backdrop-blur-xl border-t border-zinc-800/80 px-6 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
+          className="fixed bottom-0 inset-x-0 mx-auto w-full max-w-md z-30 bg-zinc-950/90 backdrop-blur-xl border-t border-zinc-800/80 px-6 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
         >
           <div className="grid grid-cols-3 items-center">
             <button
@@ -254,7 +254,7 @@ export function App() {
               <span
                 className={`w-11 h-11 rounded-2xl flex items-center justify-center transition-all ${
                   activeTab === 'crear'
-                    ? 'bg-lime-400 text-zinc-950 shadow-[0_0_20px_rgba(163,230,53,0.45)]'
+                    ? 'bg-lime-400 text-zinc-950 shadow-[0_2px_12px_rgba(163,230,53,0.28)]'
                     : 'bg-zinc-900 text-zinc-100 border border-zinc-700 hover:border-lime-400/50'
                 }`}
               >
@@ -318,11 +318,12 @@ export function App() {
           groupName={activeMembership.group.name}
           member={activeMembership.member}
           onClose={() => setShowEditProfileModal(false)}
-          onSave={async (nickname, avatarEmoji) => {
+          onSave={async (nickname, avatarEmoji, avatarUrl) => {
             await updateMemberProfile(
               activeMembership.group.id,
               nickname,
-              avatarEmoji
+              avatarEmoji,
+              avatarUrl
             )
             await Promise.all([refetchRanking(), refetchBets()])
             showToast('✅ Perfil actualizado')
