@@ -65,6 +65,7 @@ export function BetCard({
   const {
     bet,
     creatorNickname,
+    creatorAvatarEmoji,
     wagers,
     myWager,
     participantCount,
@@ -169,7 +170,11 @@ export function BetCard({
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <div className="w-7 h-7 rounded-full bg-zinc-800 border border-zinc-700 flex items-center justify-center text-xs font-bold text-zinc-200 shrink-0">
-              {creatorNickname[0]?.toUpperCase() ?? 'P'}
+              {creatorAvatarEmoji ? (
+                <span className="text-sm leading-none">{creatorAvatarEmoji}</span>
+              ) : (
+                creatorNickname[0]?.toUpperCase() ?? 'P'
+              )}
             </div>
             <div className="min-w-0">
               <p className="text-xs font-semibold text-zinc-300 truncate">
@@ -371,6 +376,11 @@ export function BetCard({
                     }`}
                   >
                     <div className="flex items-center gap-2 min-w-0">
+                      {w.avatarEmoji && (
+                        <span className="text-xs leading-none shrink-0">
+                          {w.avatarEmoji}
+                        </span>
+                      )}
                       <span className="font-semibold text-zinc-200 truncate">
                         {w.nickname}
                         {isMe && (
@@ -435,7 +445,11 @@ export function BetCard({
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
           <div className="w-7 h-7 rounded-full bg-zinc-800 border border-zinc-700 flex items-center justify-center text-xs font-bold text-zinc-200 shrink-0">
-            {creatorNickname[0]?.toUpperCase() ?? 'P'}
+            {creatorAvatarEmoji ? (
+              <span className="text-sm leading-none">{creatorAvatarEmoji}</span>
+            ) : (
+              creatorNickname[0]?.toUpperCase() ?? 'P'
+            )}
           </div>
           <div className="min-w-0">
             <p className="text-xs font-semibold text-zinc-300 truncate">
@@ -724,7 +738,13 @@ export function BetCard({
                   >
                     <div className="flex items-center gap-2 min-w-0">
                       <span className="w-6 h-6 rounded-full bg-zinc-800 border border-zinc-700 flex items-center justify-center text-[10px] font-bold text-zinc-200 shrink-0">
-                        {w.nickname[0]?.toUpperCase() ?? 'C'}
+                        {w.avatarEmoji ? (
+                          <span className="text-xs leading-none">
+                            {w.avatarEmoji}
+                          </span>
+                        ) : (
+                          w.nickname[0]?.toUpperCase() ?? 'C'
+                        )}
                       </span>
                       <span className="font-semibold text-zinc-100 truncate">
                         {w.nickname}

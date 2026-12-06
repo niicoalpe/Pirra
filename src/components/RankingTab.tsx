@@ -426,6 +426,14 @@ export function RankingTab({
 
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5 flex-wrap">
+                      {member.avatar_emoji && (
+                        <span
+                          aria-hidden="true"
+                          className="text-base leading-none shrink-0"
+                        >
+                          {member.avatar_emoji}
+                        </span>
+                      )}
                       <p className="text-sm font-bold text-zinc-100 truncate">
                         @{member.nickname}
                       </p>

@@ -3,6 +3,7 @@ import { Flame, Plus, Trophy, Loader2 } from 'lucide-react'
 import { usePirraSession } from './hooks/usePirraSession'
 import { useGroupBets } from './hooks/useGroupBets'
 import { useGroupRanking } from './hooks/useGroupRanking'
+import { usePwaInstall } from './hooks/usePwaInstall'
 import { AuthScreen } from './components/AuthScreen'
 import { GroupOnboarding } from './components/GroupOnboarding'
 import { Header } from './components/Header'
@@ -10,6 +11,8 @@ import { BetsFeed } from './components/BetsFeed'
 import { CreateBetForm } from './components/CreateBetForm'
 import { RankingTab } from './components/RankingTab'
 import { Toast } from './components/Toast'
+import { EditProfileModal } from './components/EditProfileModal'
+import { IosInstallModal } from './components/IosInstallModal'
 
 type Tab = 'apuestas' | 'crear' | 'ranking'
 
@@ -27,10 +30,15 @@ export function App() {
     dismissPendingJoin,
     signOut,
     refreshMemberships,
+    updateMemberProfile,
   } = usePirraSession()
+
+  const { canInstall, showIosModal, closeIosModal, promptInstall } =
+    usePwaInstall()
 
   const [activeTab, setActiveTab] = useState<Tab>('apuestas')
   const [showGroupModal, setShowGroupModal] = useState(false)
+  const [showEditProfileModal, setShowEditProfileModal] = useState(false)
   const [toast, setToast] = useState<{ id: number; message: string } | null>(
     null
   )
@@ -136,6 +144,11 @@ export function App() {
           memberships={memberships}
           onSelectGroup={selectGroup}
           onOpenGroupModal={() => setShowGroupModal(true)}
+          onOpenEditProfile={() => setShowEditProfileModal(true)}
+          canInstallApp={canInstall}
+          onInstallApp={() => {
+            void promptInstall()
+          }}
           onSignOut={signOut}
         />
 
@@ -158,6 +171,10 @@ export function App() {
               onBalanceChanged={handleBalanceChanged}
               onToast={showToast}
               onGoToCreate={() => setActiveTab('crear')}
+              canInstallApp={canInstall}
+              onInstallApp={() => {
+                void promptInstall()
+              }}
             />
           )}
 
@@ -263,6 +280,25 @@ export function App() {
           }}
         />
       )}
+
+      {showEditProfileModal && (
+        <EditProfileModal
+          groupName={activeMembership.group.name}
+          member={activeMembership.member}
+          onClose={() => setShowEditProfileModal(false)}
+          onSave={async (nickname, avatarEmoji) => {
+            await updateMemberProfile(
+              activeMembership.group.id,
+              nickname,
+              avatarEmoji
+            )
+            await Promise.all([refetchRanking(), refetchBets()])
+            showToast('✅ Perfil actualizado')
+          }}
+        />
+      )}
+
+      {showIosModal && <IosInstallModal onClose={closeIosModal} />}
     </div>
   )
 }

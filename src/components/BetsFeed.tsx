@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import {
   AlertCircle,
   Check,
+  Download,
   Flame,
   Loader2,
   MessageCircle,
@@ -9,6 +10,7 @@ import {
   RefreshCw,
   Sparkles,
   Trophy,
+  X,
 } from 'lucide-react'
 import { type EnrichedBet, useNow } from '../hooks/useGroupBets'
 import { getOptionLabel } from '../lib/betUtils'
@@ -27,6 +29,8 @@ import { PushPromptBanner } from './PushPromptBanner'
 import { ResolveBetModal } from './ResolveBetModal'
 
 type FeedSubTab = 'activas' | 'resueltas'
+
+const INSTALL_BANNER_DISMISS_KEY = 'pirra_install_banner_dismissed'
 
 interface BetsFeedProps {
   bets: EnrichedBet[]
@@ -52,6 +56,8 @@ interface BetsFeedProps {
   onBalanceChanged: () => Promise<void>
   onToast?: (message: string) => void
   onGoToCreate?: () => void
+  canInstallApp?: boolean
+  onInstallApp?: () => void
 }
 
 export function BetsFeed({
@@ -70,8 +76,29 @@ export function BetsFeed({
   onBalanceChanged,
   onToast,
   onGoToCreate,
+  canInstallApp = false,
+  onInstallApp,
 }: BetsFeedProps) {
   const nowMs = useNow(1000)
+
+  const [installBannerDismissed, setInstallBannerDismissed] = useState<boolean>(
+    () => {
+      try {
+        return sessionStorage.getItem(INSTALL_BANNER_DISMISS_KEY) === '1'
+      } catch {
+        return false
+      }
+    }
+  )
+
+  const handleDismissInstallBanner = () => {
+    setInstallBannerDismissed(true)
+    try {
+      sessionStorage.setItem(INSTALL_BANNER_DISMISS_KEY, '1')
+    } catch {
+      // Ignorar si sessionStorage no está disponible
+    }
+  }
 
   const [subTab, setSubTab] = useState<FeedSubTab>(() => {
     if (typeof window === 'undefined') return 'activas'
@@ -201,6 +228,36 @@ export function BetsFeed({
     <section className="space-y-4">
       {/* Banner discreto para activar avisos Web Push */}
       <PushPromptBanner userId={userId} />
+
+      {/* Píldora discreta para instalar Pirra como app */}
+      {canInstallApp && onInstallApp && !installBannerDismissed && (
+        <div className="rounded-full bg-zinc-900/90 border border-lime-400/30 pl-3.5 pr-1.5 py-1.5 flex items-center justify-between gap-2 shadow-sm">
+          <button
+            type="button"
+            onClick={onInstallApp}
+            className="flex-1 min-w-0 flex items-center gap-2 text-left group"
+          >
+            <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-lime-400/15 text-lime-400 shrink-0 group-hover:bg-lime-400/25 transition-colors">
+              <Download className="w-3.5 h-3.5" />
+            </span>
+            <span className="text-xs font-bold text-zinc-100 truncate">
+              Instalar Pirra
+            </span>
+            <span className="ml-auto rounded-full bg-lime-400 group-hover:bg-lime-300 text-zinc-950 font-black text-[11px] px-2.5 py-1 transition-colors shrink-0">
+              Instalar app
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleDismissInstallBanner}
+            aria-label="Ocultar aviso de instalación"
+            className="text-zinc-500 hover:text-zinc-300 p-1 rounded-full transition-colors shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* 1. Apuesta Diaria destacada arriba de todo */}
       {featuredDailyBet && (

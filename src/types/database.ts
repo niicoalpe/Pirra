@@ -56,6 +56,7 @@ export type Database = {
           group_id: string
           user_id: string
           nickname: string
+          avatar_emoji: string | null
           balance: number
           last_rescue_at: string | null
         }
@@ -64,6 +65,7 @@ export type Database = {
           group_id: string
           user_id: string
           nickname: string
+          avatar_emoji?: string | null
           balance?: number
           last_rescue_at?: string | null
         }
@@ -72,6 +74,7 @@ export type Database = {
           group_id?: string
           user_id?: string
           nickname?: string
+          avatar_emoji?: string | null
           balance?: number
           last_rescue_at?: string | null
         }
@@ -352,6 +355,14 @@ export type Database = {
           p_stake: string
         }
         Returns: Database['public']['Tables']['groups']['Row']
+      }
+      update_member_profile: {
+        Args: {
+          p_group_id: string
+          p_nickname: string
+          p_avatar_emoji?: string | null
+        }
+        Returns: Database['public']['Tables']['group_members']['Row']
       }
       get_group_bet_participant_counts: {
         Args: {

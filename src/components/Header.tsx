@@ -4,9 +4,11 @@ import {
   ChevronDown,
   Coins,
   Copy,
+  Download,
   LogOut,
   MessageCircle,
   Plus,
+  UserPen,
 } from 'lucide-react'
 import type { GroupMembership } from '../hooks/usePirraSession'
 import {
@@ -21,6 +23,9 @@ interface HeaderProps {
   memberships: GroupMembership[]
   onSelectGroup: (groupId: string) => void
   onOpenGroupModal: () => void
+  onOpenEditProfile: () => void
+  canInstallApp?: boolean
+  onInstallApp?: () => void
   onSignOut: () => Promise<void>
 }
 
@@ -29,6 +34,9 @@ export function Header({
   memberships,
   onSelectGroup,
   onOpenGroupModal,
+  onOpenEditProfile,
+  canInstallApp = false,
+  onInstallApp,
   onSignOut,
 }: HeaderProps) {
   const [copied, setCopied] = useState(false)
@@ -106,7 +114,8 @@ export function Header({
               />
             </div>
             <p className="text-[11px] text-zinc-500 truncate leading-none mt-0.5">
-              @{member.nickname}
+              {member.avatar_emoji ? `${member.avatar_emoji} ` : ''}@
+              {member.nickname}
             </p>
           </div>
         </button>
@@ -139,6 +148,9 @@ export function Header({
                         {m.group.name}
                       </p>
                       <p className="text-[11px] text-zinc-500 truncate">
+                        {m.member.avatar_emoji
+                          ? `${m.member.avatar_emoji} `
+                          : ''}
                         @{m.member.nickname} ·{' '}
                         {m.member.balance.toLocaleString('es-ES')} monedas
                       </p>
@@ -156,6 +168,18 @@ export function Header({
                 type="button"
                 onClick={() => {
                   setMenuOpen(false)
+                  onOpenEditProfile()
+                }}
+                className="w-full flex items-center gap-2 px-2.5 py-2 rounded-xl text-xs font-semibold text-zinc-200 hover:bg-zinc-800/80 transition-colors"
+              >
+                <UserPen className="w-3.5 h-3.5 text-lime-400" />
+                <span>Editar mi perfil</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false)
                   onOpenGroupModal()
                 }}
                 className="w-full flex items-center gap-2 px-2.5 py-2 rounded-xl text-xs font-semibold text-zinc-200 hover:bg-zinc-800/80 transition-colors"
@@ -163,6 +187,20 @@ export function Header({
                 <Plus className="w-3.5 h-3.5 text-lime-400" />
                 <span>Crear o unirse a grupo</span>
               </button>
+
+              {canInstallApp && onInstallApp && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen(false)
+                    onInstallApp()
+                  }}
+                  className="w-full flex items-center gap-2 px-2.5 py-2 rounded-xl text-xs font-semibold text-lime-300 hover:bg-lime-400/10 transition-colors"
+                >
+                  <Download className="w-3.5 h-3.5 text-lime-400" />
+                  <span>Instalar app</span>
+                </button>
+              )}
 
               <button
                 type="button"

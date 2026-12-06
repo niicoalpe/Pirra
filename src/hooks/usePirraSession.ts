@@ -115,6 +115,7 @@ export function usePirraSession() {
             group_id: row.group_id,
             user_id: row.user_id,
             nickname: row.nickname,
+            avatar_emoji: row.avatar_emoji ?? null,
             balance: row.balance,
             last_rescue_at: row.last_rescue_at,
           },
@@ -272,6 +273,28 @@ export function usePirraSession() {
     checkedWeekForGroupRef.current = null
   }, [])
 
+  const updateMemberProfile = useCallback(
+    async (
+      groupId: string,
+      nickname: string,
+      avatarEmoji: string | null
+    ): Promise<GroupMember> => {
+      if (!user) throw new Error('Debes iniciar sesión primero')
+
+      const { data, error } = await supabase.rpc('update_member_profile', {
+        p_group_id: groupId,
+        p_nickname: nickname.trim(),
+        p_avatar_emoji: avatarEmoji ? avatarEmoji.trim() : null,
+      })
+
+      if (error) throw new Error(error.message)
+
+      await fetchMemberships(user.id)
+      return data as GroupMember
+    },
+    [user, fetchMemberships]
+  )
+
   const refreshMemberships = useCallback(async () => {
     if (!user) return
     await fetchMemberships(user.id)
@@ -296,5 +319,6 @@ export function usePirraSession() {
     dismissPendingJoin,
     signOut,
     refreshMemberships,
+    updateMemberProfile,
   }
 }
