@@ -30,6 +30,7 @@ export type Database = {
           weekly_stake: string
           stake_chooser_user_id?: string | null
           stake_chooser_nickname?: string | null
+          stake_locked?: boolean
           created_at: string
         }
         Insert: {
@@ -41,6 +42,7 @@ export type Database = {
           weekly_stake?: string
           stake_chooser_user_id?: string | null
           stake_chooser_nickname?: string | null
+          stake_locked?: boolean
           created_at?: string
         }
         Update: {
@@ -52,6 +54,7 @@ export type Database = {
           weekly_stake?: string
           stake_chooser_user_id?: string | null
           stake_chooser_nickname?: string | null
+          stake_locked?: boolean
           created_at?: string
         }
         Relationships: []

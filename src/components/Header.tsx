@@ -130,7 +130,7 @@ export function Header({
   }
 
   return (
-    <header className="pirra-top-header sticky top-0 z-20 bg-[#09090b] border-b border-zinc-800 px-4 pt-[calc(0.75rem+env(safe-area-inset-top))] pb-3 flex items-center justify-between gap-2">
+    <header className="pirra-top-header sticky top-0 z-20 bg-[#09090b] bg-none shadow-none backdrop-blur-none border-b border-zinc-800 px-4 pt-[calc(0.75rem+env(safe-area-inset-top))] pb-3 flex items-center justify-between gap-2">
       {/* Izquierda: Logo + selector de grupo */}
       <div className="relative min-w-0" ref={menuRef}>
         <button
@@ -142,7 +142,7 @@ export function Header({
           aria-expanded={menuOpen}
           className="max-w-full flex items-center gap-2.5 min-w-0 rounded-xl pr-2 py-0.5 hover:bg-zinc-900 transition-colors"
         >
-          <div className="w-8 h-8 rounded-xl bg-lime-400 text-zinc-950 font-black text-lg flex items-center justify-center shrink-0">
+          <div className="w-8 h-8 rounded-xl bg-lime-400 text-zinc-950 font-black text-lg flex items-center justify-center shrink-0 shadow-none">
             P
           </div>
           <div className="min-w-0 text-left">

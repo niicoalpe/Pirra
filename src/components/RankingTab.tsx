@@ -44,6 +44,7 @@ interface RankingTabProps {
   onMembershipChanged: () => Promise<void>
   stakeChooserUserId?: string | null
   stakeChooserNickname?: string | null
+  stakeLocked?: boolean
   onOpenRoulette?: () => void
 }
 
@@ -79,6 +80,7 @@ export function RankingTab({
   onMembershipChanged,
   stakeChooserUserId,
   stakeChooserNickname,
+  stakeLocked,
   onOpenRoulette,
 }: RankingTabProps) {
   const nowMs = useNow(1000)
@@ -140,8 +142,12 @@ export function RankingTab({
 
   const chooserDisplayName =
     chooserMember?.nickname ?? stakeChooserNickname ?? null
-  const canCurrentUserEditStake =
-    !stakeChooserUserId || stakeChooserUserId === currentMember.user_id
+  const isStakeLocked = stakeLocked ?? Boolean(group.stake_locked)
+  const canCurrentUserEditStake = Boolean(
+    !isStakeLocked &&
+      stakeChooserUserId &&
+      stakeChooserUserId === currentMember.user_id
+  )
 
   const handleStartEditStake = () => {
     setStakeDraft(group.weekly_stake)
@@ -261,7 +267,7 @@ export function RankingTab({
       </div>
 
       {/* Tarjeta destacada: El Pacto Semanal */}
-      <div className="rounded-2xl bg-gradient-to-br from-zinc-900 via-zinc-900 to-lime-950/30 border border-lime-400/25 p-4 shadow-lg shadow-black/30">
+      <div className="rounded-2xl bg-zinc-900 border border-lime-400/25 p-4 shadow-lg shadow-black/30">
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-2">
             <div className="w-8 h-8 rounded-xl bg-lime-400/15 border border-lime-400/30 flex items-center justify-center shrink-0">
@@ -277,16 +283,23 @@ export function RankingTab({
             </div>
           </div>
 
-          {!editingStake && canCurrentUserEditStake && (
-            <button
-              type="button"
-              onClick={handleStartEditStake}
-              aria-label="Editar pacto semanal"
-              title="Editar pacto semanal"
-              className="p-1.5 rounded-lg text-zinc-400 hover:text-lime-300 hover:bg-zinc-800/80 transition-colors shrink-0"
-            >
-              <Pencil className="w-3.5 h-3.5" />
-            </button>
+          {isStakeLocked ? (
+            <span className="inline-flex items-center gap-1 rounded-full bg-zinc-950 border border-zinc-800 px-2.5 py-1 text-[11px] font-bold text-zinc-300 shrink-0">
+              🔒 Castigo fijado
+            </span>
+          ) : (
+            !editingStake &&
+            canCurrentUserEditStake && (
+              <button
+                type="button"
+                onClick={handleStartEditStake}
+                aria-label="Editar pacto semanal"
+                title="Editar pacto semanal"
+                className="p-1.5 rounded-lg text-zinc-400 hover:text-lime-300 hover:bg-zinc-800/80 transition-colors shrink-0"
+              >
+                <Pencil className="w-3.5 h-3.5" />
+              </button>
+            )
           )}
         </div>
 

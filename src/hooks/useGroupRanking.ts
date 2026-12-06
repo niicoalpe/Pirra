@@ -9,6 +9,7 @@ export interface StoredStakeChooser {
   userId: string
   nickname: string
   weekStart: string
+  stakeLocked?: boolean
 }
 
 export interface SpinStakeChooserResult {
@@ -100,7 +101,8 @@ async function queryGroupRanking(groupId: string): Promise<RankingData> {
 export function useGroupRanking(
   groupId: string | null,
   currentWeekStart?: string | null,
-  currentMemberNickname?: string | null
+  currentMemberNickname?: string | null,
+  serverStakeLocked?: boolean | null
 ) {
   const [members, setMembers] = useState<GroupMember[]>([])
   const [history, setHistory] = useState<WeeklyHistory[]>([])
@@ -116,6 +118,14 @@ export function useGroupRanking(
   const localChooser = useMemo(
     () => resolveChooserFromMap(chooserMap, groupId, currentWeekStart),
     [chooserMap, groupId, currentWeekStart]
+  )
+
+  const stakeLocked = useMemo(
+    () =>
+      typeof serverStakeLocked === 'boolean'
+        ? serverStakeLocked
+        : Boolean(localChooser?.stakeLocked),
+    [serverStakeLocked, localChooser?.stakeLocked]
   )
 
   useEffect(() => {
@@ -168,6 +178,12 @@ export function useGroupRanking(
         throw new Error('No hay ningún grupo activo seleccionado')
       }
 
+      if (stakeLocked) {
+        throw new Error(
+          'El castigo de esta semana ya está fijado y no se puede cambiar'
+        )
+      }
+
       const cleanStake = stake.trim()
       const { data, error: rpcError } = await supabase.rpc('update_group_stake', {
         p_group_id: groupId,
@@ -179,6 +195,25 @@ export function useGroupRanking(
       }
 
       const updatedGroup = data as Group
+
+      setChooserMap((prev) => {
+        const existing = resolveChooserFromMap(prev, groupId, currentWeekStart)
+        const nextEntry: StoredStakeChooser = {
+          userId:
+            updatedGroup.stake_chooser_user_id ?? existing?.userId ?? '',
+          nickname:
+            updatedGroup.stake_chooser_nickname ??
+            existing?.nickname ??
+            currentMemberNickname?.trim() ??
+            '',
+          weekStart: currentWeekStart ?? existing?.weekStart ?? '',
+          stakeLocked: true,
+        }
+        const next = { ...prev, [groupId]: nextEntry }
+        writeStoredChooserMap(next)
+        return next
+      })
+
       const actorNickname =
         currentMemberNickname?.trim() ||
         updatedGroup.stake_chooser_nickname?.trim() ||
@@ -193,7 +228,7 @@ export function useGroupRanking(
 
       return updatedGroup
     },
-    [groupId, currentMemberNickname]
+    [groupId, currentWeekStart, currentMemberNickname, stakeLocked]
   )
 
   const spinGroupStakeChooser = useCallback(
@@ -266,12 +301,14 @@ export function useGroupRanking(
           : candidateMember.nickname
       const alreadyChosen = Boolean(raw?.already_chosen)
 
-      const entry: StoredStakeChooser = {
-        userId: chooserUserId,
-        nickname: chooserNickname,
-        weekStart: currentWeekStart ?? '',
-      }
       setChooserMap((prev) => {
+        const existing = resolveChooserFromMap(prev, groupId, currentWeekStart)
+        const entry: StoredStakeChooser = {
+          userId: chooserUserId,
+          nickname: chooserNickname,
+          weekStart: currentWeekStart ?? '',
+          stakeLocked: existing?.stakeLocked ?? false,
+        }
         const next = { ...prev, [groupId]: entry }
         writeStoredChooserMap(next)
         return next
@@ -310,6 +347,7 @@ export function useGroupRanking(
     refreshing,
     error,
     localChooser,
+    stakeLocked,
     refetch,
     updateGroupStake,
     spinGroupStakeChooser,

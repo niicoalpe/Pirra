@@ -190,11 +190,11 @@ export function AuthScreen({ pendingJoinCode }: AuthScreenProps) {
   }
 
   return (
-    <div className="min-h-dvh bg-zinc-950 text-zinc-100 flex items-center justify-center px-4 pt-[max(2rem,env(safe-area-inset-top))] pb-8">
+    <div className="min-h-dvh bg-[#09090b] text-zinc-100 flex items-center justify-center px-4 pt-[max(2rem,env(safe-area-inset-top))] pb-8">
       <div className="w-full max-w-md space-y-6">
         {/* Branding */}
         <div className="flex flex-col items-center text-center space-y-3">
-          <div className="w-14 h-14 rounded-2xl bg-lime-400 text-zinc-950 font-black text-3xl flex items-center justify-center shadow-[0_4px_16px_rgba(163,230,53,0.24)]">
+          <div className="w-14 h-14 rounded-2xl bg-lime-400 text-zinc-950 font-black text-3xl flex items-center justify-center">
             P
           </div>
           <div className="flex items-baseline gap-2">

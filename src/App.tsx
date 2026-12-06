@@ -93,6 +93,11 @@ export function App() {
       ? (rawFullName.trim().split(/\s+/)[0]?.slice(0, 24) ?? '')
       : ''
 
+  const serverStakeLocked =
+    activeMembership && 'stake_locked' in activeMembership.group
+      ? Boolean(activeMembership.group.stake_locked)
+      : null
+
   const {
     members: rankingMembers,
     history: weeklyHistory,
@@ -100,6 +105,7 @@ export function App() {
     refreshing: rankingRefreshing,
     error: rankingError,
     localChooser,
+    stakeLocked,
     refetch: refetchRanking,
     updateGroupStake,
     spinGroupStakeChooser,
@@ -107,7 +113,8 @@ export function App() {
   } = useGroupRanking(
     activeMembership?.group.id ?? null,
     activeMembership?.group.current_week_start ?? null,
-    activeMembership?.member.nickname ?? null
+    activeMembership?.member.nickname ?? null,
+    serverStakeLocked
   )
 
   const handleBalanceChanged = useCallback(async () => {
@@ -137,8 +144,8 @@ export function App() {
 
   if (authLoading || (user && groupsLoading && memberships.length === 0)) {
     return (
-      <div className="min-h-dvh bg-zinc-950 text-zinc-100 flex flex-col items-center justify-center gap-3">
-        <div className="w-12 h-12 rounded-2xl bg-lime-400 text-zinc-950 font-black text-2xl flex items-center justify-center shadow-[0_2px_12px_rgba(163,230,53,0.22)]">
+      <div className="min-h-dvh bg-[#09090b] text-zinc-100 flex flex-col items-center justify-center gap-3">
+        <div className="w-12 h-12 rounded-2xl bg-lime-400 text-zinc-950 font-black text-2xl flex items-center justify-center">
           P
         </div>
         <Loader2 className="w-5 h-5 text-lime-400 animate-spin" />
@@ -275,6 +282,7 @@ export function App() {
               onMembershipChanged={refreshMemberships}
               stakeChooserUserId={effectiveChooserUserId}
               stakeChooserNickname={effectiveChooserNickname}
+              stakeLocked={stakeLocked}
               onOpenRoulette={handleOpenRoulette}
             />
           )}
@@ -396,6 +404,7 @@ export function App() {
           membersLoading={rankingLoading}
           initialChooserUserId={effectiveChooserUserId}
           initialChooserNickname={effectiveChooserNickname}
+          stakeLocked={stakeLocked}
           onSpinChooser={spinGroupStakeChooser}
           onSpinComplete={refreshMemberships}
           onSaveStake={async (nextStake) => {

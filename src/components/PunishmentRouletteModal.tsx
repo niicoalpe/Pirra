@@ -5,7 +5,6 @@ import {
   Dices,
   Loader2,
   Lock,
-  RotateCcw,
   Sparkles,
   Volume2,
   VolumeX,
@@ -118,6 +117,53 @@ function buildWheelSlices(list: GroupMember[]): GroupMember[] {
   return list
 }
 
+function getRouletteWeekKey(currentWeekStart?: string | null): string {
+  if (currentWeekStart) {
+    const parsed = new Date(currentWeekStart)
+    if (Number.isFinite(parsed.getTime())) {
+      return new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Europe/Madrid',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      }).format(parsed)
+    }
+    return currentWeekStart.trim()
+  }
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Europe/Madrid',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date())
+}
+
+function buildRouletteSpunStorageKey(
+  groupId: string,
+  weekKey: string,
+  userId: string
+): string {
+  return `pirra_roulette_spun_${groupId}_${weekKey}_${userId}`
+}
+
+function readHasSpunThisWeek(storageKey: string): boolean {
+  if (typeof window === 'undefined') return false
+  try {
+    return window.localStorage.getItem(storageKey) !== null
+  } catch {
+    return false
+  }
+}
+
+function writeHasSpunThisWeek(storageKey: string): void {
+  if (typeof window === 'undefined') return
+  try {
+    window.localStorage.setItem(storageKey, '1')
+  } catch {
+    // Ignorar errores de almacenamiento (modo privado o cuota)
+  }
+}
+
 interface PunishmentRouletteModalProps {
   group: Group
   currentMember: GroupMember
@@ -125,6 +171,7 @@ interface PunishmentRouletteModalProps {
   membersLoading?: boolean
   initialChooserUserId?: string | null
   initialChooserNickname?: string | null
+  stakeLocked?: boolean
   onSpinChooser: (candidate: GroupMember) => Promise<SpinStakeChooserResult>
   onSpinComplete?: () => Promise<void> | void
   onSaveStake: (stake: string) => Promise<void>
@@ -138,6 +185,7 @@ export function PunishmentRouletteModal({
   membersLoading = false,
   initialChooserUserId,
   initialChooserNickname,
+  stakeLocked,
   onSpinChooser,
   onSpinComplete,
   onSaveStake,
@@ -160,6 +208,26 @@ export function PunishmentRouletteModal({
   const [stakeDraft, setStakeDraft] = useState(group.weekly_stake)
   const [savingStake, setSavingStake] = useState(false)
   const [error, setError] = useState<string | null>(null)
+
+  const weekKey = useMemo(
+    () => getRouletteWeekKey(group.current_week_start),
+    [group.current_week_start]
+  )
+  const rouletteSpunStorageKey = useMemo(
+    () =>
+      buildRouletteSpunStorageKey(group.id, weekKey, currentMember.user_id),
+    [group.id, weekKey, currentMember.user_id]
+  )
+  const hasSpunThisWeek = useMemo(
+    () => hasSpunInSession || readHasSpunThisWeek(rouletteSpunStorageKey),
+    [hasSpunInSession, rouletteSpunStorageKey]
+  )
+
+  useEffect(() => {
+    if (hasSpunInSession) {
+      writeHasSpunThisWeek(rouletteSpunStorageKey)
+    }
+  }, [hasSpunInSession, rouletteSpunStorageKey])
 
   const effectiveMembers = useMemo(() => {
     const base = members.length > 0 ? members : [currentMember]
@@ -303,7 +371,7 @@ export function PunishmentRouletteModal({
   }
 
   const handleSpin = async () => {
-    if (spinning || savingStake || membersLoading) return
+    if (spinning || savingStake || membersLoading || hasSpunThisWeek) return
     setError(null)
 
     // Pre-activamos contexto de audio dentro del gesto del usuario (clave en iOS)
@@ -333,6 +401,7 @@ export function PunishmentRouletteModal({
     }
 
     if (!isMountedRef.current) return
+    writeHasSpunThisWeek(rouletteSpunStorageKey)
 
     let nextEffectiveMembers = effectiveMembers
     const isWinnerInList = effectiveMembers.some(
@@ -454,6 +523,7 @@ export function PunishmentRouletteModal({
         setSpinResult(officialResult)
         setSpinning(false)
         setHasSpunInSession(true)
+        writeHasSpunThisWeek(rouletteSpunStorageKey)
 
         playWinFanfare()
         launchConfetti()
@@ -474,9 +544,11 @@ export function PunishmentRouletteModal({
     if (error) setError(null)
   }
 
+  const isStakeLocked = stakeLocked ?? Boolean(group.stake_locked)
+
   const handleSubmitStake = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (savingStake || spinning) return
+    if (savingStake || spinning || isStakeLocked) return
 
     const trimmed = stakeDraft.trim()
     if (!trimmed) {
@@ -544,6 +616,58 @@ export function PunishmentRouletteModal({
         chooserMember &&
         chooserMember.user_id === currentMember.user_id)
   )
+
+  const recoveredChooserRef = useRef(false)
+  useEffect(() => {
+    if (
+      !hasSpunThisWeek ||
+      activeChooserName ||
+      membersLoading ||
+      spinning ||
+      recoveredChooserRef.current
+    ) {
+      return
+    }
+    const fallbackCandidate = effectiveMembers[0]
+    if (!fallbackCandidate) return
+    recoveredChooserRef.current = true
+    void onSpinChooser(fallbackCandidate)
+      .then((res) => {
+        if (!isMountedRef.current) return
+        setSpinResult(res)
+        void onSpinComplete?.()
+      })
+      .catch(() => {
+        recoveredChooserRef.current = false
+      })
+  }, [
+    hasSpunThisWeek,
+    activeChooserName,
+    membersLoading,
+    spinning,
+    effectiveMembers,
+    onSpinChooser,
+    onSpinComplete,
+  ])
+
+  const initialRestingRotation = useMemo(() => {
+    if (!hasSpunThisWeek || (!chooserUserId && !activeChooserName)) return 0
+    let matchIdx = chooserUserId
+      ? wheelSlices.findIndex((m) => m.user_id === chooserUserId)
+      : -1
+    if (matchIdx === -1 && activeChooserName) {
+      const targetLower = activeChooserName.toLowerCase()
+      matchIdx = wheelSlices.findIndex(
+        (m) => m.nickname.toLowerCase() === targetLower
+      )
+    }
+    if (matchIdx === -1) return 0
+    const targetWheelAngle = (matchIdx + 0.5) * sliceAngle
+    return (((360 - targetWheelAngle) % 360) + 360) % 360
+  }, [hasSpunThisWeek, chooserUserId, activeChooserName, wheelSlices, sliceAngle])
+
+  const displayedWheelRotation =
+    spinning || wheelRotation !== 0 ? wheelRotation : initialRestingRotation
 
   return (
     <div
@@ -630,6 +754,10 @@ export function PunishmentRouletteModal({
                     @{liveMember.nickname}
                   </span>
                 </div>
+              ) : hasSpunThisWeek && activeChooserName ? (
+                <span className="text-[11px] font-semibold text-lime-300">
+                  Sorteo semanal completado · @{activeChooserName}
+                </span>
               ) : effectiveMembers.length === 1 ? (
                 <span className="text-[11px] font-semibold text-zinc-400">
                   Estás solo por ahora: ¡te toca elegir seguro!
@@ -652,7 +780,7 @@ export function PunishmentRouletteModal({
                     ? rimParity
                       ? 'ring-4 ring-lime-400/45 shadow-[0_0_32px_rgba(163,230,53,0.3)]'
                       : 'ring-2 ring-amber-400/35 shadow-[0_0_24px_rgba(251,191,36,0.22)]'
-                    : hasSpunInSession
+                    : hasSpunThisWeek
                       ? 'ring-4 ring-lime-400/40 shadow-[0_0_28px_rgba(163,230,53,0.25)]'
                       : 'ring-1 ring-zinc-800'
                 }`}
@@ -712,7 +840,7 @@ export function PunishmentRouletteModal({
                 <g
                   style={{
                     transformOrigin: '150px 150px',
-                    transform: `rotate(${wheelRotation}deg)`,
+                    transform: `rotate(${displayedWheelRotation}deg)`,
                   }}
                 >
                   {wheelSlices.map((member, index) => {
@@ -817,45 +945,46 @@ export function PunishmentRouletteModal({
             </div>
 
             {/* Botón principal de giro */}
-            <button
-              type="button"
-              onClick={() => void handleSpin()}
-              disabled={spinning || savingStake || membersLoading}
-              className={`mt-4 w-full rounded-2xl py-3 px-4 font-black text-sm flex items-center justify-center gap-2 transition-all active:scale-[0.99] disabled:opacity-60 ${
-                activeChooserName
-                  ? 'bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-zinc-100'
-                  : 'bg-lime-400 hover:bg-lime-300 text-zinc-950 shadow-[0_4px_20px_rgba(163,230,53,0.3)]'
-              }`}
-            >
-              {membersLoading ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                  <span>Cargando miembros...</span>
-                </>
-              ) : spinning ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                  <span>Girando la ruleta...</span>
-                </>
-              ) : activeChooserName ? (
-                <>
-                  <RotateCcw className="w-4 h-4 text-lime-400" />
-                  <span>
-                    {hasSpunInSession
-                      ? 'Volver a girar ruleta'
-                      : '¡Girar ruleta!'}
-                  </span>
-                </>
-              ) : (
-                <>
-                  <Dices className="w-4 h-4 stroke-[2.5]" />
-                  <span>¡Girar ruleta!</span>
-                </>
-              )}
-            </button>
+            {hasSpunThisWeek && !spinning ? (
+              <button
+                type="button"
+                disabled
+                className="mt-4 w-full rounded-2xl py-3 px-4 bg-zinc-900 border border-zinc-800 text-zinc-400 font-bold text-xs sm:text-sm flex items-center justify-center gap-2 cursor-not-allowed"
+              >
+                <Check className="w-4 h-4 text-lime-400 shrink-0" />
+                <span>Ya has tirado la ruleta esta semana</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void handleSpin()}
+                disabled={
+                  spinning || savingStake || membersLoading || hasSpunThisWeek
+                }
+                className="mt-4 w-full rounded-2xl py-3 px-4 font-black text-sm flex items-center justify-center gap-2 transition-all active:scale-[0.99] disabled:opacity-60 bg-lime-400 hover:bg-lime-300 text-zinc-950 shadow-[0_4px_20px_rgba(163,230,53,0.3)]"
+              >
+                {membersLoading ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>Cargando miembros...</span>
+                  </>
+                ) : spinning ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>Girando la ruleta...</span>
+                  </>
+                ) : (
+                  <>
+                    <Dices className="w-4 h-4 stroke-[2.5]" />
+                    <span>¡Girar ruleta!</span>
+                  </>
+                )}
+              </button>
+            )}
           </div>
 
-          {error && (!activeChooserName || !isCurrentUserChosen) && (
+          {error &&
+            (!activeChooserName || !isCurrentUserChosen || isStakeLocked) && (
             <div className="rounded-xl bg-rose-500/10 border border-rose-500/30 px-3.5 py-2.5 flex items-center gap-2 text-xs text-rose-300">
               <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
               <span>{error}</span>
@@ -888,17 +1017,39 @@ export function PunishmentRouletteModal({
               </div>
 
               <p className="text-xs text-zinc-300 leading-relaxed">
-                {isCurrentUserChosen
-                  ? '🔥 ¡Te toca mandar a ti! Elige una idea rápida o escribe el castigo para el último de esta semana.'
-                  : `Solo ${activeChooserName} puede elegir el castigo de esta semana`}
+                {isStakeLocked
+                  ? `El castigo de esta semana ya ha sido fijado por @${activeChooserName} y no se puede cambiar.`
+                  : isCurrentUserChosen
+                    ? '🔥 ¡Te toca mandar a ti! Elige una idea rápida o escribe el castigo para el último de esta semana.'
+                    : `Solo ${activeChooserName} puede elegir el castigo de esta semana`}
               </p>
             </div>
           )}
 
-          {/* Edición exclusiva para el elegido o mensaje claro de bloqueo */}
+          {/* Edición exclusiva para el elegido (1 sola vez) o mensaje claro de bloqueo */}
           {!spinning &&
             (activeChooserName ? (
-              isCurrentUserChosen ? (
+              isStakeLocked ? (
+                <div className="rounded-2xl bg-zinc-950/90 border border-zinc-800 p-4 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1 rounded-full bg-zinc-900 border border-zinc-700 px-2.5 py-1 text-[11px] font-bold text-zinc-200">
+                      🔒 Castigo fijado
+                    </span>
+                    <span className="text-[11px] text-zinc-500 truncate">
+                      Por @{activeChooserName}
+                    </span>
+                  </div>
+
+                  <div className="rounded-xl bg-zinc-900/90 border border-zinc-800 px-3.5 py-2.5">
+                    <p className="text-[10px] font-bold uppercase tracking-wider text-zinc-500">
+                      Castigo semanal definitivo
+                    </p>
+                    <p className="text-sm font-bold text-zinc-100 mt-0.5 break-words">
+                      {group.weekly_stake}
+                    </p>
+                  </div>
+                </div>
+              ) : isCurrentUserChosen ? (
                 <form
                   onSubmit={(e) => void handleSubmitStake(e)}
                   className="rounded-2xl bg-zinc-950/90 border border-zinc-800 p-4 space-y-3.5"
