@@ -54,13 +54,20 @@ src/
     GroupOnboarding.tsx
     Header.tsx
     ProofImageModal.tsx
+    PushPromptBanner.tsx
+    RankingTab.tsx
     ResolveBetModal.tsx
+    ShareCardButton.tsx
   hooks/
     useGroupBets.ts
+    useGroupRanking.ts
     usePirraSession.ts
   lib/
     betUtils.ts
     imageUtils.ts
+    pushNotifications.ts
+    shareUtils.ts
+    storyCardGenerator.ts
     supabase.ts
   types/
     database.ts
@@ -68,10 +75,18 @@ src/
   App.tsx
   index.css
   main.tsx
+  sw.ts
+  vite-env.d.ts
 supabase/
+  functions/
+    send-push/
+      index.ts
   migrations/
     001_initial_schema.sql
     002_bet_participant_counts.sql
+    003_weekly_stake_and_fixes.sql
+    004_bet_reactions.sql
+    005_push_subscriptions.sql
 .env.example
 .gitignore
 .oxlintrc.json
@@ -81,10 +96,274 @@ README.md
 tsconfig.app.json
 tsconfig.json
 tsconfig.node.json
+tsconfig.sw.json
 vite.config.ts
 ````
 
 # Files
+
+## File: supabase/functions/send-push/index.ts
+````typescript
+/**
+ * Supabase Edge Function: send-push
+ * Envía notificaciones Web Push a los miembros de un grupo excluyendo al autor de la acción.
+ *
+ * Comandos para configurar secretos y desplegar:
+ *   supabase secrets set VAPID_PUBLIC_KEY="<tu_vapid_public_key>" VAPID_PRIVATE_KEY="<tu_vapid_private_key>" VAPID_SUBJECT="mailto:soporte@pirra.app"
+ *   supabase functions deploy send-push
+ *
+ * Nota: SUPABASE_URL y SUPABASE_SERVICE_ROLE_KEY están disponibles automáticamente en el entorno de Supabase Edge Functions.
+ */
+
+import { createClient } from 'npm:@supabase/supabase-js@2'
+import webpush from 'npm:web-push'
+
+const corsHeaders: Record<string, string> = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Headers':
+    'authorization, x-client-info, apikey, content-type',
+  'Access-Control-Allow-Methods': 'POST, OPTIONS',
+}
+
+interface SendPushRequestBody {
+  group_id?: unknown
+  exclude_user_id?: unknown
+  title?: unknown
+  body?: unknown
+  url?: unknown
+}
+
+interface GroupMemberRow {
+  user_id: string
+}
+
+interface PushSubscriptionRow {
+  id: string
+  user_id: string
+  endpoint: string
+  p256dh: string
+  auth: string
+}
+
+function cleanEnvValue(value: string | undefined): string {
+  if (!value) return ''
+  return value.trim().replace(/^["']|["']$/g, '')
+}
+
+function jsonResponse(data: Record<string, unknown>, status = 200): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      ...corsHeaders,
+      'Content-Type': 'application/json',
+    },
+  })
+}
+
+function getErrorStatusCode(reason: unknown): number | null {
+  if (typeof reason !== 'object' || reason === null) {
+    return null
+  }
+  if ('statusCode' in reason && typeof reason.statusCode === 'number') {
+    return reason.statusCode
+  }
+  if ('status' in reason && typeof reason.status === 'number') {
+    return reason.status
+  }
+  return null
+}
+
+const vapidPublicKey = cleanEnvValue(Deno.env.get('VAPID_PUBLIC_KEY'))
+const vapidPrivateKey = cleanEnvValue(Deno.env.get('VAPID_PRIVATE_KEY'))
+const vapidSubject =
+  cleanEnvValue(Deno.env.get('VAPID_SUBJECT')) || 'mailto:soporte@pirra.app'
+
+if (vapidPublicKey && vapidPrivateKey) {
+  webpush.setVapidDetails(vapidSubject, vapidPublicKey, vapidPrivateKey)
+}
+
+Deno.serve(async (req: Request): Promise<Response> => {
+  if (req.method === 'OPTIONS') {
+    return new Response('ok', { headers: corsHeaders })
+  }
+
+  if (req.method !== 'POST') {
+    return jsonResponse({ error: 'Método no permitido. Usa POST.' }, 405)
+  }
+
+  if (!vapidPublicKey || !vapidPrivateKey) {
+    return jsonResponse(
+      {
+        error:
+          'Faltan VAPID_PUBLIC_KEY o VAPID_PRIVATE_KEY en las variables de entorno.',
+      },
+      500
+    )
+  }
+
+  const supabaseUrl = cleanEnvValue(Deno.env.get('SUPABASE_URL'))
+  const supabaseServiceRoleKey = cleanEnvValue(
+    Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')
+  )
+
+  if (!supabaseUrl || !supabaseServiceRoleKey) {
+    return jsonResponse(
+      {
+        error:
+          'Faltan SUPABASE_URL o SUPABASE_SERVICE_ROLE_KEY en el entorno de la función.',
+      },
+      500
+    )
+  }
+
+  let rawBody: SendPushRequestBody
+  try {
+    rawBody = (await req.json()) as SendPushRequestBody
+  } catch {
+    return jsonResponse({ error: 'El cuerpo de la petición no es un JSON válido.' }, 400)
+  }
+
+  const groupId =
+    typeof rawBody.group_id === 'string' ? rawBody.group_id.trim() : ''
+  const excludeUserId =
+    typeof rawBody.exclude_user_id === 'string' &&
+    rawBody.exclude_user_id.trim().length > 0
+      ? rawBody.exclude_user_id.trim()
+      : null
+  const title = typeof rawBody.title === 'string' ? rawBody.title.trim() : ''
+  const body = typeof rawBody.body === 'string' ? rawBody.body.trim() : ''
+  const url =
+    typeof rawBody.url === 'string' && rawBody.url.trim().length > 0
+      ? rawBody.url.trim()
+      : '/'
+
+  if (!groupId || !title || !body) {
+    return jsonResponse(
+      { error: 'Los campos group_id, title y body son obligatorios.' },
+      400
+    )
+  }
+
+  const supabaseAdmin = createClient(supabaseUrl, supabaseServiceRoleKey, {
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false,
+    },
+  })
+
+  // 1. Obtener miembros del grupo excluyendo a quien disparó la acción
+  let membersQuery = supabaseAdmin
+    .from('group_members')
+    .select('user_id')
+    .eq('group_id', groupId)
+
+  if (excludeUserId) {
+    membersQuery = membersQuery.neq('user_id', excludeUserId)
+  }
+
+  const { data: memberRows, error: membersError } = await membersQuery
+
+  if (membersError) {
+    console.error('Error al obtener miembros del grupo:', membersError.message)
+    return jsonResponse({ error: membersError.message }, 500)
+  }
+
+  const recipientUserIds = [
+    ...new Set(
+      ((memberRows ?? []) as GroupMemberRow[])
+        .map((row) => row.user_id)
+        .filter(Boolean)
+    ),
+  ]
+
+  if (recipientUserIds.length === 0) {
+    return jsonResponse({ sent: 0, failed: 0, removed: 0 })
+  }
+
+  // 2. Obtener suscripciones push de los destinatarios
+  const { data: subscriptionRows, error: subscriptionsError } =
+    await supabaseAdmin
+      .from('push_subscriptions')
+      .select('id, user_id, endpoint, p256dh, auth')
+      .in('user_id', recipientUserIds)
+
+  if (subscriptionsError) {
+    console.error(
+      'Error al obtener suscripciones push:',
+      subscriptionsError.message
+    )
+    return jsonResponse({ error: subscriptionsError.message }, 500)
+  }
+
+  const subscriptions = (subscriptionRows ?? []) as PushSubscriptionRow[]
+  if (subscriptions.length === 0) {
+    return jsonResponse({ sent: 0, failed: 0, removed: 0 })
+  }
+
+  // 3. Enviar notificaciones Web Push en paralelo
+  const notificationPayload = JSON.stringify({ title, body, url })
+
+  const results = await Promise.allSettled(
+    subscriptions.map((sub) =>
+      webpush.sendNotification(
+        {
+          endpoint: sub.endpoint,
+          keys: {
+            p256dh: sub.p256dh,
+            auth: sub.auth,
+          },
+        },
+        notificationPayload
+      )
+    )
+  )
+
+  let sent = 0
+  let failed = 0
+  const expiredSubscriptionIds: string[] = []
+
+  results.forEach((result, index) => {
+    if (result.status === 'fulfilled') {
+      sent += 1
+      return
+    }
+
+    failed += 1
+    const statusCode = getErrorStatusCode(result.reason)
+
+    // 410 Gone o 404 Not Found indican que el endpoint ya no es válido
+    if (statusCode === 410 || statusCode === 404) {
+      expiredSubscriptionIds.push(subscriptions[index].id)
+    } else {
+      console.error(
+        `Fallo al enviar push a suscripción ${subscriptions[index].id}:`,
+        result.reason
+      )
+    }
+  })
+
+  // 4. Limpiar suscripciones obsoletas (410 / 404)
+  if (expiredSubscriptionIds.length > 0) {
+    const { error: deleteError } = await supabaseAdmin
+      .from('push_subscriptions')
+      .delete()
+      .in('id', expiredSubscriptionIds)
+
+    if (deleteError) {
+      console.error(
+        'Error al eliminar suscripciones expiradas:',
+        deleteError.message
+      )
+    }
+  }
+
+  return jsonResponse({
+    sent,
+    failed,
+    removed: expiredSubscriptionIds.length,
+  })
+})
+````
 
 ## File: public/favicon.svg
 ````xml
@@ -135,607 +414,6 @@ vite.config.ts
 ## File: src/assets/vite.svg
 ````xml
 <svg xmlns="http://www.w3.org/2000/svg" width="77" height="47" fill="none" aria-labelledby="vite-logo-title" viewBox="0 0 77 47"><title id="vite-logo-title">Vite</title><style>.parenthesis{fill:#000}@media (prefers-color-scheme:dark){.parenthesis{fill:#fff}}</style><path fill="#9135ff" d="M40.151 45.71c-.663.844-2.02.374-2.02-.699V34.708a2.26 2.26 0 0 0-2.262-2.262H24.493c-.92 0-1.457-1.04-.92-1.788l7.479-10.471c1.07-1.498 0-3.578-1.842-3.578H15.443c-.92 0-1.456-1.04-.92-1.788l9.696-13.576c.213-.297.556-.474.92-.474h28.894c.92 0 1.456 1.04.92 1.788l-7.48 10.472c-1.07 1.497 0 3.578 1.842 3.578h11.376c.944 0 1.474 1.087.89 1.83L40.153 45.712z"/><mask id="a" width="48" height="47" x="14" y="0" maskUnits="userSpaceOnUse" style="mask-type:alpha"><path fill="#000" d="M40.047 45.71c-.663.843-2.02.374-2.02-.699V34.708a2.26 2.26 0 0 0-2.262-2.262H24.389c-.92 0-1.457-1.04-.92-1.788l7.479-10.472c1.07-1.497 0-3.578-1.842-3.578H15.34c-.92 0-1.456-1.04-.92-1.788l9.696-13.575c.213-.297.556-.474.92-.474H53.93c.92 0 1.456 1.04.92 1.788L47.37 13.03c-1.07 1.498 0 3.578 1.842 3.578h11.376c.944 0 1.474 1.088.89 1.831L40.049 45.712z"/></mask><g mask="url(#a)"><g filter="url(#b)"><ellipse cx="5.508" cy="14.704" fill="#eee6ff" rx="5.508" ry="14.704" transform="rotate(269.814 20.96 11.29)scale(-1 1)"/></g><g filter="url(#c)"><ellipse cx="10.399" cy="29.851" fill="#eee6ff" rx="10.399" ry="29.851" transform="rotate(89.814 -16.902 -8.275)scale(1 -1)"/></g><g filter="url(#d)"><ellipse cx="5.508" cy="30.487" fill="#8900ff" rx="5.508" ry="30.487" transform="rotate(89.814 -19.197 -7.127)scale(1 -1)"/></g><g filter="url(#e)"><ellipse cx="5.508" cy="30.599" fill="#8900ff" rx="5.508" ry="30.599" transform="rotate(89.814 -25.928 4.177)scale(1 -1)"/></g><g filter="url(#f)"><ellipse cx="5.508" cy="30.599" fill="#8900ff" rx="5.508" ry="30.599" transform="rotate(89.814 -25.738 5.52)scale(1 -1)"/></g><g filter="url(#g)"><ellipse cx="14.072" cy="22.078" fill="#eee6ff" rx="14.072" ry="22.078" transform="rotate(93.35 31.245 55.578)scale(-1 1)"/></g><g filter="url(#h)"><ellipse cx="3.47" cy="21.501" fill="#8900ff" rx="3.47" ry="21.501" transform="rotate(89.009 35.419 55.202)scale(-1 1)"/></g><g filter="url(#i)"><ellipse cx="3.47" cy="21.501" fill="#8900ff" rx="3.47" ry="21.501" transform="rotate(89.009 35.419 55.202)scale(-1 1)"/></g><g filter="url(#j)"><ellipse cx="14.592" cy="9.743" fill="#8900ff" rx="4.407" ry="29.108" transform="rotate(39.51 14.592 9.743)"/></g><g filter="url(#k)"><ellipse cx="61.728" cy="-5.321" fill="#8900ff" rx="4.407" ry="29.108" transform="rotate(37.892 61.728 -5.32)"/></g><g filter="url(#l)"><ellipse cx="55.618" cy="7.104" fill="#00c2ff" rx="5.971" ry="9.665" transform="rotate(37.892 55.618 7.104)"/></g><g filter="url(#m)"><ellipse cx="12.326" cy="39.103" fill="#8900ff" rx="4.407" ry="29.108" transform="rotate(37.892 12.326 39.103)"/></g><g filter="url(#n)"><ellipse cx="12.326" cy="39.103" fill="#8900ff" rx="4.407" ry="29.108" transform="rotate(37.892 12.326 39.103)"/></g><g filter="url(#o)"><ellipse cx="49.857" cy="30.678" fill="#8900ff" rx="4.407" ry="29.108" transform="rotate(37.892 49.857 30.678)"/></g><g filter="url(#p)"><ellipse cx="52.623" cy="33.171" fill="#00c2ff" rx="5.971" ry="15.297" transform="rotate(37.892 52.623 33.17)"/></g></g><path d="M6.919 0c-9.198 13.166-9.252 33.575 0 46.789h6.215c-9.25-13.214-9.196-33.623 0-46.789zm62.424 0h-6.215c9.198 13.166 9.252 33.575 0 46.789h6.215c9.25-13.214 9.196-33.623 0-46.789" class="parenthesis"/><defs><filter id="b" width="60.045" height="41.654" x="-5.564" y="16.92" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse"><feFlood flood-opacity="0" result="BackgroundImageFix"/><feBlend in="SourceGraphic" in2="BackgroundImageFix" result="shape"/><feGaussianBlur result="effect1_foregroundBlur_2002_17286" stdDeviation="7.659"/></filter><filter id="c" width="90.34" height="51.437" x="-40.407" y="-6.762" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse"><feFlood flood-opacity="0" result="BackgroundImageFix"/><feBlend in="SourceGraphic" in2="BackgroundImageFix" result="shape"/><feGaussianBlur result="effect1_foregroundBlur_2002_17286" stdDeviation="7.659"/></filter><filter id="d" width="79.355" height="29.4" x="-35.435" y="2.801" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse"><feFlood flood-opacity="0" result="BackgroundImageFix"/><feBlend in="SourceGraphic" in2="BackgroundImageFix" result="shape"/><feGaussianBlur result="effect1_foregroundBlur_2002_17286" stdDeviation="4.596"/></filter><filter id="e" width="79.579" height="29.4" x="-30.84" y="20.8" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse"><feFlood flood-opacity="0" result="BackgroundImageFix"/><feBlend in="SourceGraphic" in2="BackgroundImageFix" result="shape"/><feGaussianBlur result="effect1_foregroundBlur_2002_17286" stdDeviation="4.596"/></filter><filter id="f" width="79.579" height="29.4" x="-29.307" y="21.949" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse"><feFlood flood-opacity="0" result="BackgroundImageFix"/><feBlend in="SourceGraphic" in2="BackgroundImageFix" result="shape"/><feGaussianBlur result="effect1_foregroundBlur_2002_17286" stdDeviation="4.596"/></filter><filter id="g" width="74.749" height="58.852" x="29.961" y="-17.13" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse"><feFlood flood-opacity="0" result="BackgroundImageFix"/><feBlend in="SourceGraphic" in2="BackgroundImageFix" result="shape"/><feGaussianBlur result="effect1_foregroundBlur_2002_17286" stdDeviation="7.659"/></filter><filter id="h" width="61.377" height="25.362" x="37.754" y="3.055" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse"><feFlood flood-opacity="0" result="BackgroundImageFix"/><feBlend in="SourceGraphic" in2="BackgroundImageFix" result="shape"/><feGaussianBlur result="effect1_foregroundBlur_2002_17286" stdDeviation="4.596"/></filter><filter id="i" width="61.377" height="25.362" x="37.754" y="3.055" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse"><feFlood flood-opacity="0" result="BackgroundImageFix"/><feBlend in="SourceGraphic" in2="BackgroundImageFix" result="shape"/><feGaussianBlur result="effect1_foregroundBlur_2002_17286" stdDeviation="4.596"/></filter><filter id="j" width="56.045" height="63.649" x="-13.43" y="-22.082" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse"><feFlood flood-opacity="0" result="BackgroundImageFix"/><feBlend in="SourceGraphic" in2="BackgroundImageFix" result="shape"/><feGaussianBlur result="effect1_foregroundBlur_2002_17286" stdDeviation="4.596"/></filter><filter id="k" width="54.814" height="64.646" x="34.321" y="-37.644" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse"><feFlood flood-opacity="0" result="BackgroundImageFix"/><feBlend in="SourceGraphic" in2="BackgroundImageFix" result="shape"/><feGaussianBlur result="effect1_foregroundBlur_2002_17286" stdDeviation="4.596"/></filter><filter id="l" width="33.541" height="35.313" x="38.847" y="-10.552" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse"><feFlood flood-opacity="0" result="BackgroundImageFix"/><feBlend in="SourceGraphic" in2="BackgroundImageFix" result="shape"/><feGaussianBlur result="effect1_foregroundBlur_2002_17286" stdDeviation="4.596"/></filter><filter id="m" width="54.814" height="64.646" x="-15.081" y="6.78" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse"><feFlood flood-opacity="0" result="BackgroundImageFix"/><feBlend in="SourceGraphic" in2="BackgroundImageFix" result="shape"/><feGaussianBlur result="effect1_foregroundBlur_2002_17286" stdDeviation="4.596"/></filter><filter id="n" width="54.814" height="64.646" x="-15.081" y="6.78" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse"><feFlood flood-opacity="0" result="BackgroundImageFix"/><feBlend in="SourceGraphic" in2="BackgroundImageFix" result="shape"/><feGaussianBlur result="effect1_foregroundBlur_2002_17286" stdDeviation="4.596"/></filter><filter id="o" width="54.814" height="64.646" x="22.45" y="-1.645" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse"><feFlood flood-opacity="0" result="BackgroundImageFix"/><feBlend in="SourceGraphic" in2="BackgroundImageFix" result="shape"/><feGaussianBlur result="effect1_foregroundBlur_2002_17286" stdDeviation="4.596"/></filter><filter id="p" width="39.409" height="43.623" x="32.919" y="11.36" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse"><feFlood flood-opacity="0" result="BackgroundImageFix"/><feBlend in="SourceGraphic" in2="BackgroundImageFix" result="shape"/><feGaussianBlur result="effect1_foregroundBlur_2002_17286" stdDeviation="4.596"/></filter></defs></svg>
-````
-
-## File: src/components/AuthScreen.tsx
-````typescript
-import { useState, type FormEvent } from 'react'
-import { Loader2, Mail, Lock, Sparkles, ArrowRight } from 'lucide-react'
-import { isSupabaseConfigured, supabase } from '../lib/supabase'
-
-type AuthMode = 'login' | 'signup'
-
-interface AuthScreenProps {
-  pendingJoinCode: string | null
-}
-
-function mapAuthError(message: string): string {
-  const lower = message.toLowerCase()
-  if (lower.includes('invalid login credentials')) {
-    return 'Email o contraseña incorrectos.'
-  }
-  if (lower.includes('user already registered')) {
-    return 'Ya existe una cuenta con este email. Prueba a entrar.'
-  }
-  if (lower.includes('password should be at least')) {
-    return 'La contraseña debe tener al menos 6 caracteres.'
-  }
-  if (lower.includes('email not confirmed')) {
-    return 'Confirma tu email antes de entrar.'
-  }
-  if (lower.includes('unable to validate email')) {
-    return 'Introduce un email válido.'
-  }
-  return message
-}
-
-export function AuthScreen({ pendingJoinCode }: AuthScreenProps) {
-  const [mode, setMode] = useState<AuthMode>('login')
-  const [email, setEmail] = useState('')
-  const [password, setPassword] = useState('')
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const [infoMessage, setInfoMessage] = useState<string | null>(null)
-
-  const handleSubmit = async (e: FormEvent) => {
-    e.preventDefault()
-    setError(null)
-    setInfoMessage(null)
-
-    const trimmedEmail = email.trim()
-    if (!trimmedEmail || !password) {
-      setError('Introduce tu email y contraseña.')
-      return
-    }
-
-    setLoading(true)
-    try {
-      if (mode === 'login') {
-        const { error: signInError } = await supabase.auth.signInWithPassword({
-          email: trimmedEmail,
-          password,
-        })
-        if (signInError) {
-          setError(mapAuthError(signInError.message))
-        }
-      } else {
-        const { data, error: signUpError } = await supabase.auth.signUp({
-          email: trimmedEmail,
-          password,
-        })
-        if (signUpError) {
-          setError(mapAuthError(signUpError.message))
-        } else if (data.user && !data.session) {
-          setInfoMessage(
-            'Cuenta creada. Revisa tu correo para confirmar tu cuenta y luego entra.'
-          )
-          setMode('login')
-        }
-      }
-    } catch {
-      setError('Ha ocurrido un error inesperado. Inténtalo de nuevo.')
-    } finally {
-      setLoading(false)
-    }
-  }
-
-  const toggleMode = (nextMode: AuthMode) => {
-    setMode(nextMode)
-    setError(null)
-    setInfoMessage(null)
-  }
-
-  return (
-    <div className="min-h-dvh bg-zinc-950 text-zinc-100 flex items-center justify-center px-4 py-8">
-      <div className="w-full max-w-md space-y-6">
-        {/* Branding */}
-        <div className="flex flex-col items-center text-center space-y-3">
-          <div className="w-14 h-14 rounded-2xl bg-lime-400 text-zinc-950 font-black text-3xl flex items-center justify-center shadow-[0_0_32px_rgba(163,230,53,0.4)]">
-            P
-          </div>
-          <div className="flex items-baseline gap-2">
-            <h1 className="text-3xl font-black tracking-wider text-zinc-50">
-              PIRRA
-            </h1>
-            <span className="w-2.5 h-2.5 rounded-full bg-rose-500 shadow-[0_0_12px_rgba(244,63,94,0.85)]" />
-          </div>
-          <p className="text-sm text-zinc-400">
-            Apuestas sociales entre colegas. Sin dinero real, solo pique sano.
-          </p>
-        </div>
-
-        {pendingJoinCode && (
-          <div className="rounded-2xl bg-lime-400/10 border border-lime-400/30 px-4 py-3 flex items-center gap-3">
-            <Sparkles className="w-4 h-4 text-lime-400 shrink-0" />
-            <p className="text-xs text-lime-200 leading-relaxed">
-              Tienes una invitación al grupo{' '}
-              <span className="font-mono font-bold text-lime-300 tracking-wider">
-                {pendingJoinCode}
-              </span>
-              . Entra o crea cuenta para unirte.
-            </p>
-          </div>
-        )}
-
-        {!isSupabaseConfigured && (
-          <div className="rounded-2xl bg-rose-500/10 border border-rose-500/30 px-4 py-3 text-xs text-rose-300">
-            Faltan las variables <code className="font-mono">VITE_SUPABASE_URL</code>{' '}
-            y <code className="font-mono">VITE_SUPABASE_ANON_KEY</code> en{' '}
-            <code className="font-mono">.env</code>.
-          </div>
-        )}
-
-        {/* Card */}
-        <div className="bg-zinc-900/90 border border-zinc-800/80 rounded-2xl p-5 shadow-xl shadow-black/40 space-y-5">
-          {/* Toggle Entrar / Crear cuenta */}
-          <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-zinc-950 border border-zinc-800/80">
-            <button
-              type="button"
-              onClick={() => toggleMode('login')}
-              className={`py-2 rounded-lg text-xs font-bold transition-colors ${
-                mode === 'login'
-                  ? 'bg-lime-400 text-zinc-950 shadow-sm'
-                  : 'text-zinc-400 hover:text-zinc-200'
-              }`}
-            >
-              Entrar
-            </button>
-            <button
-              type="button"
-              onClick={() => toggleMode('signup')}
-              className={`py-2 rounded-lg text-xs font-bold transition-colors ${
-                mode === 'signup'
-                  ? 'bg-lime-400 text-zinc-950 shadow-sm'
-                  : 'text-zinc-400 hover:text-zinc-200'
-              }`}
-            >
-              Crear cuenta
-            </button>
-          </div>
-
-          <form onSubmit={handleSubmit} className="space-y-4">
-            <div className="space-y-1.5">
-              <label
-                htmlFor="auth-email"
-                className="block text-xs font-semibold text-zinc-300"
-              >
-                Email
-              </label>
-              <div className="relative">
-                <Mail className="w-4 h-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                <input
-                  id="auth-email"
-                  type="email"
-                  autoComplete="email"
-                  required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="tu@email.com"
-                  className="w-full rounded-xl bg-zinc-950 border border-zinc-800 pl-10 pr-3.5 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-lime-400/60"
-                />
-              </div>
-            </div>
-
-            <div className="space-y-1.5">
-              <label
-                htmlFor="auth-password"
-                className="block text-xs font-semibold text-zinc-300"
-              >
-                Contraseña
-              </label>
-              <div className="relative">
-                <Lock className="w-4 h-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                <input
-                  id="auth-password"
-                  type="password"
-                  autoComplete={
-                    mode === 'login' ? 'current-password' : 'new-password'
-                  }
-                  required
-                  minLength={6}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Mínimo 6 caracteres"
-                  className="w-full rounded-xl bg-zinc-950 border border-zinc-800 pl-10 pr-3.5 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-lime-400/60"
-                />
-              </div>
-            </div>
-
-            {error && (
-              <div
-                role="alert"
-                className="rounded-xl bg-rose-500/10 border border-rose-500/30 px-3.5 py-2.5 text-xs text-rose-300"
-              >
-                {error}
-              </div>
-            )}
-
-            {infoMessage && (
-              <div
-                role="status"
-                className="rounded-xl bg-lime-400/10 border border-lime-400/30 px-3.5 py-2.5 text-xs text-lime-300"
-              >
-                {infoMessage}
-              </div>
-            )}
-
-            <button
-              type="submit"
-              disabled={loading}
-              className="w-full py-3 rounded-xl bg-lime-400 hover:bg-lime-300 disabled:opacity-60 disabled:cursor-not-allowed text-zinc-950 font-black text-sm tracking-wide transition-colors shadow-[0_0_24px_rgba(163,230,53,0.25)] flex items-center justify-center gap-2"
-            >
-              {loading ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                  <span>{mode === 'login' ? 'Entrando...' : 'Creando cuenta...'}</span>
-                </>
-              ) : (
-                <>
-                  <span>{mode === 'login' ? 'Entrar a Pirra' : 'Crear cuenta'}</span>
-                  <ArrowRight className="w-4 h-4" />
-                </>
-              )}
-            </button>
-          </form>
-        </div>
-      </div>
-    </div>
-  )
-}
-````
-
-## File: src/components/CreateBetForm.tsx
-````typescript
-import { useMemo, useState } from 'react'
-import {
-  AlertCircle,
-  Clock,
-  Info,
-  Loader2,
-  Rocket,
-  ShieldAlert,
-  Sparkles,
-} from 'lucide-react'
-import type { CreateBetInput } from '../hooks/useGroupBets'
-import { useNow } from '../hooks/useGroupBets'
-import {
-  computeClosesAtForDuration,
-  formatClosesAtLabel,
-} from '../lib/betUtils'
-
-const DURATION_OPTIONS = [
-  { hours: 1, label: '1h' },
-  { hours: 3, label: '3h' },
-  { hours: 12, label: '12h' },
-  { hours: 24, label: '24h' },
-] as const
-
-const MAX_FREE_ACTIVE_BETS = 2
-
-interface CreateBetFormProps {
-  activeFreeBetsCount: number
-  onCreateBet: (input: CreateBetInput) => Promise<unknown>
-  onSuccessRedirect: () => void
-}
-
-export function CreateBetForm({
-  activeFreeBetsCount,
-  onCreateBet,
-  onSuccessRedirect,
-}: CreateBetFormProps) {
-  const [title, setTitle] = useState('')
-  const [optionA, setOptionA] = useState('Sí')
-  const [optionB, setOptionB] = useState('No')
-  const [durationHours, setDurationHours] = useState<number>(3)
-  const [isDaily, setIsDaily] = useState(false)
-  const [submitting, setSubmitting] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-
-  // Refresca cada 30s para que la hora estimada y el ajuste al domingo 23:59 estén siempre al día
-  const nowMs = useNow(30_000)
-
-  const closePreview = useMemo(
-    () => computeClosesAtForDuration(durationHours, nowMs),
-    [durationHours, nowMs]
-  )
-
-  const isFreeLimitReached = activeFreeBetsCount >= MAX_FREE_ACTIVE_BETS
-  const isBlockedByLimit = isFreeLimitReached && !isDaily
-
-  const hasValidFields =
-    title.trim().length > 0 &&
-    optionA.trim().length > 0 &&
-    optionB.trim().length > 0
-
-  const canSubmit =
-    !submitting &&
-    !isBlockedByLimit &&
-    !closePreview.isWeekClosed &&
-    hasValidFields
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault()
-    if (!canSubmit) return
-
-    const freshClose = computeClosesAtForDuration(durationHours, Date.now())
-    if (freshClose.isWeekClosed) {
-      setError(
-        'La semana actual ya está cerrando (domingo 23:59). Inténtalo en la nueva semana.'
-      )
-      return
-    }
-
-    setSubmitting(true)
-    setError(null)
-    try {
-      await onCreateBet({
-        title: title.trim(),
-        optionA: optionA.trim(),
-        optionB: optionB.trim(),
-        closesAt: freshClose.closesAt.toISOString(),
-        isDaily,
-      })
-
-      setTitle('')
-      setOptionA('Sí')
-      setOptionB('No')
-      setDurationHours(3)
-      setIsDaily(false)
-      onSuccessRedirect()
-    } catch (err) {
-      setError(
-        err instanceof Error ? err.message : 'No se pudo crear la apuesta'
-      )
-      setSubmitting(false)
-    }
-  }
-
-  return (
-    <section className="space-y-4">
-      {/* Cabecera + indicador discreto anti-spam */}
-      <div className="flex items-start justify-between gap-3">
-        <div>
-          <h2 className="text-sm font-semibold uppercase tracking-wider text-zinc-400">
-            Nueva apuesta
-          </h2>
-          <p className="text-xs text-zinc-500 mt-1">
-            Lanza un reto rápido al grupo para que tus colegas se empirren.
-          </p>
-        </div>
-
-        <span
-          className={`shrink-0 inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-bold border ${
-            isFreeLimitReached
-              ? 'bg-amber-400/10 border-amber-400/35 text-amber-300'
-              : 'bg-zinc-900 border-zinc-800 text-zinc-400'
-          }`}
-        >
-          Tus apuestas libres activas: {activeFreeBetsCount}/{MAX_FREE_ACTIVE_BETS}
-        </span>
-      </div>
-
-      {/* Aviso claro si alcanzó el límite de 2 apuestas libres activas */}
-      {isBlockedByLimit && (
-        <div className="rounded-2xl bg-amber-400/10 border border-amber-400/30 px-3.5 py-3 flex items-start gap-2.5 text-amber-200">
-          <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-          <div className="space-y-0.5 text-xs">
-            <p className="font-bold text-amber-200">
-              Límite de apuestas libres alcanzado ({activeFreeBetsCount}/{MAX_FREE_ACTIVE_BETS})
-            </p>
-            <p className="text-amber-200/80 leading-relaxed">
-              Resuelve alguna de tus apuestas activas para lanzar otra apuesta libre, o activa el switch de{' '}
-              <span className="font-semibold text-amber-100">Apuesta del Día</span>{' '}
-              más abajo.
-            </p>
-          </div>
-        </div>
-      )}
-
-      <form
-        onSubmit={(e) => void handleSubmit(e)}
-        className="bg-zinc-900/90 border border-zinc-800/80 rounded-2xl p-4 space-y-4 shadow-lg shadow-black/30"
-      >
-        {/* Título */}
-        <div className="space-y-1.5">
-          <label
-            htmlFor="bet-title"
-            className="block text-xs font-semibold text-zinc-300"
-          >
-            Título de la apuesta
-          </label>
-          <textarea
-            id="bet-title"
-            rows={2}
-            maxLength={160}
-            required
-            disabled={submitting}
-            value={title}
-            onChange={(e) => setTitle(e.target.value)}
-            placeholder="¿Llega Carlos tarde hoy?"
-            className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3.5 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-lime-400/60 resize-none disabled:opacity-50"
-          />
-        </div>
-
-        {/* Opciones A y B */}
-        <div className="grid grid-cols-2 gap-2.5">
-          <div className="space-y-1.5">
-            <label
-              htmlFor="bet-option-a"
-              className="block text-xs font-semibold text-lime-400"
-            >
-              Opción A
-            </label>
-            <input
-              id="bet-option-a"
-              type="text"
-              maxLength={60}
-              required
-              disabled={submitting}
-              value={optionA}
-              onChange={(e) => setOptionA(e.target.value)}
-              placeholder="Sí"
-              className="w-full rounded-xl bg-zinc-950 border border-lime-400/30 px-3 py-2.5 text-sm font-semibold text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-lime-400 disabled:opacity-50"
-            />
-          </div>
-
-          <div className="space-y-1.5">
-            <label
-              htmlFor="bet-option-b"
-              className="block text-xs font-semibold text-rose-400"
-            >
-              Opción B
-            </label>
-            <input
-              id="bet-option-b"
-              type="text"
-              maxLength={60}
-              required
-              disabled={submitting}
-              value={optionB}
-              onChange={(e) => setOptionB(e.target.value)}
-              placeholder="No"
-              className="w-full rounded-xl bg-zinc-950 border border-rose-500/30 px-3 py-2.5 text-sm font-semibold text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-rose-500 disabled:opacity-50"
-            />
-          </div>
-        </div>
-
-        {/* Duración hasta el cierre */}
-        <div className="space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-semibold text-zinc-300">
-              Duración hasta el cierre
-            </span>
-            <span className="inline-flex items-center gap-1 text-[11px] font-medium text-zinc-400">
-              <Clock className="w-3 h-3 text-lime-400" />
-              Cierra {formatClosesAtLabel(closePreview.closesAt, nowMs)}
-            </span>
-          </div>
-
-          <div className="grid grid-cols-4 gap-2">
-            {DURATION_OPTIONS.map((opt) => {
-              const selected = durationHours === opt.hours
-              return (
-                <button
-                  key={opt.hours}
-                  type="button"
-                  disabled={submitting}
-                  onClick={() => setDurationHours(opt.hours)}
-                  className={`py-2.5 rounded-xl text-xs font-extrabold border transition-all ${
-                    selected
-                      ? 'bg-lime-400/15 border-lime-400 text-lime-300 shadow-[0_0_16px_rgba(163,230,53,0.15)]'
-                      : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
-                  } disabled:opacity-50`}
-                >
-                  {opt.label}
-                </button>
-              )
-            })}
-          </div>
-
-          {/* Aviso de ajuste automático por regla de cierre semanal (domingo 23:59) */}
-          {closePreview.wasClamped && (
-            <div className="rounded-xl bg-amber-400/10 border border-amber-400/25 px-3 py-2 flex items-start gap-2 text-[11px] text-amber-200">
-              <Info className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
-              <span>
-                La duración seleccionada supera el fin de semana. Se ha ajustado automáticamente al cierre semanal:{' '}
-                <strong className="text-amber-100">domingo a las 23:59</strong>.
-              </span>
-            </div>
-          )}
-
-          {closePreview.isWeekClosed && (
-            <div className="rounded-xl bg-rose-500/10 border border-rose-500/30 px-3 py-2 flex items-start gap-2 text-[11px] text-rose-300">
-              <AlertCircle className="w-3.5 h-3.5 text-rose-400 shrink-0 mt-0.5" />
-              <span>
-                El cierre semanal (domingo 23:59) acaba de alcanzarse. Espera unos instantes al inicio de la nueva semana.
-              </span>
-            </div>
-          )}
-        </div>
-
-        {/* Switch Apuesta del Día */}
-        <div
-          className={`rounded-2xl border p-3.5 transition-all ${
-            isDaily
-              ? 'bg-amber-400/10 border-amber-400/40 shadow-[0_0_20px_rgba(251,191,36,0.1)]'
-              : 'bg-zinc-950/80 border-zinc-800/90'
-          }`}
-        >
-          <div className="flex items-center justify-between gap-3">
-            <div className="flex items-start gap-2.5 min-w-0">
-              <span
-                className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 mt-0.5 ${
-                  isDaily
-                    ? 'bg-amber-400 text-zinc-950'
-                    : 'bg-zinc-900 border border-zinc-800 text-amber-400'
-                }`}
-              >
-                <Sparkles className="w-4 h-4" />
-              </span>
-              <div className="min-w-0">
-                <p className="text-xs font-bold text-zinc-100 leading-snug">
-                  Marcar como Apuesta del Día (+200 🪙 bote extra)
-                </p>
-                <p className="text-[11px] text-zinc-400 mt-0.5">
-                  Aparecerá destacada arriba del Feed y no consume tu límite de apuestas libres.
-                </p>
-              </div>
-            </div>
-
-            <button
-              type="button"
-              role="switch"
-              aria-checked={isDaily}
-              aria-label="Marcar como Apuesta del Día (+200 bote extra)"
-              disabled={submitting}
-              onClick={() => setIsDaily((prev) => !prev)}
-              className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none disabled:opacity-50 ${
-                isDaily ? 'bg-amber-400' : 'bg-zinc-700'
-              }`}
-            >
-              <span
-                aria-hidden="true"
-                className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-zinc-950 shadow transition duration-200 ${
-                  isDaily ? 'translate-x-5' : 'translate-x-0'
-                }`}
-              />
-            </button>
-          </div>
-        </div>
-
-        {error && (
-          <div className="rounded-xl bg-rose-500/10 border border-rose-500/30 px-3.5 py-2.5 text-xs text-rose-300 flex items-center gap-2">
-            <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
-            <span>{error}</span>
-          </div>
-        )}
-
-        {/* Botón Lanzar apuesta */}
-        <button
-          type="submit"
-          disabled={!canSubmit}
-          className={`w-full py-3.5 rounded-2xl font-black text-sm tracking-wide transition-all flex items-center justify-center gap-2 disabled:opacity-45 disabled:shadow-none disabled:cursor-not-allowed ${
-            isDaily
-              ? 'bg-amber-400 hover:bg-amber-300 text-zinc-950 shadow-[0_0_24px_rgba(251,191,36,0.28)]'
-              : 'bg-lime-400 hover:bg-lime-300 text-zinc-950 shadow-[0_0_24px_rgba(163,230,53,0.28)]'
-          }`}
-        >
-          {submitting ? (
-            <>
-              <Loader2 className="w-4 h-4 animate-spin" />
-              <span>Lanzando apuesta...</span>
-            </>
-          ) : (
-            <>
-              <Rocket className="w-4 h-4" />
-              <span>Lanzar apuesta</span>
-            </>
-          )}
-        </button>
-      </form>
-    </section>
-  )
-}
 ````
 
 ## File: src/components/EmpirrarModal.tsx
@@ -1372,223 +1050,6 @@ export function GroupOnboarding({
 }
 ````
 
-## File: src/components/Header.tsx
-````typescript
-import { useEffect, useRef, useState } from 'react'
-import {
-  Check,
-  ChevronDown,
-  Coins,
-  Copy,
-  LogOut,
-  Plus,
-} from 'lucide-react'
-import type { GroupMembership } from '../hooks/usePirraSession'
-
-interface HeaderProps {
-  activeMembership: GroupMembership
-  memberships: GroupMembership[]
-  onSelectGroup: (groupId: string) => void
-  onOpenGroupModal: () => void
-  onSignOut: () => Promise<void>
-}
-
-export function Header({
-  activeMembership,
-  memberships,
-  onSelectGroup,
-  onOpenGroupModal,
-  onSignOut,
-}: HeaderProps) {
-  const [copied, setCopied] = useState(false)
-  const [menuOpen, setMenuOpen] = useState(false)
-  const menuRef = useRef<HTMLDivElement>(null)
-  const copyTimeoutRef = useRef<number | null>(null)
-
-  const { group, member } = activeMembership
-
-  useEffect(() => {
-    if (!menuOpen) return
-    const handleOutsideClick = (event: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
-        setMenuOpen(false)
-      }
-    }
-    document.addEventListener('mousedown', handleOutsideClick)
-    return () => document.removeEventListener('mousedown', handleOutsideClick)
-  }, [menuOpen])
-
-  useEffect(() => {
-    return () => {
-      if (copyTimeoutRef.current !== null) {
-        window.clearTimeout(copyTimeoutRef.current)
-      }
-    }
-  }, [])
-
-  const handleCopyInvite = async () => {
-    const inviteUrl = `${window.location.origin}/?join=${group.invite_code}`
-    try {
-      await navigator.clipboard.writeText(inviteUrl)
-    } catch {
-      const textarea = document.createElement('textarea')
-      textarea.value = inviteUrl
-      textarea.style.position = 'fixed'
-      textarea.style.opacity = '0'
-      document.body.appendChild(textarea)
-      textarea.select()
-      document.execCommand('copy')
-      document.body.removeChild(textarea)
-    }
-
-    setCopied(true)
-    if (copyTimeoutRef.current !== null) {
-      window.clearTimeout(copyTimeoutRef.current)
-    }
-    copyTimeoutRef.current = window.setTimeout(() => {
-      setCopied(false)
-    }, 2000)
-  }
-
-  return (
-    <header className="sticky top-0 z-20 backdrop-blur-xl bg-zinc-950/85 border-b border-zinc-800/80 px-4 py-3 flex items-center justify-between gap-2">
-      {/* Izquierda: Logo + selector de grupo */}
-      <div className="relative min-w-0" ref={menuRef}>
-        <button
-          type="button"
-          onClick={() => setMenuOpen((prev) => !prev)}
-          aria-expanded={menuOpen}
-          className="flex items-center gap-2.5 min-w-0 rounded-xl pr-2 py-0.5 hover:bg-zinc-900/80 transition-colors"
-        >
-          <div className="w-8 h-8 rounded-xl bg-lime-400 text-zinc-950 font-black text-lg flex items-center justify-center shrink-0 shadow-[0_0_20px_rgba(163,230,53,0.35)]">
-            P
-          </div>
-          <div className="min-w-0 text-left">
-            <div className="flex items-center gap-1">
-              <span className="text-sm font-black tracking-tight text-zinc-50 truncate max-w-[130px]">
-                {group.name}
-              </span>
-              <ChevronDown
-                className={`w-3.5 h-3.5 text-zinc-400 shrink-0 transition-transform ${
-                  menuOpen ? 'rotate-180' : ''
-                }`}
-              />
-            </div>
-            <p className="text-[11px] text-zinc-500 truncate leading-none mt-0.5">
-              @{member.nickname}
-            </p>
-          </div>
-        </button>
-
-        {menuOpen && (
-          <div className="absolute left-0 mt-2 w-64 rounded-2xl bg-zinc-900 border border-zinc-800 shadow-2xl shadow-black/70 p-2 space-y-1 z-40">
-            <p className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-zinc-500">
-              Tus grupos ({memberships.length})
-            </p>
-
-            <div className="max-h-56 overflow-y-auto space-y-0.5">
-              {memberships.map((m) => {
-                const isActive = m.group.id === group.id
-                return (
-                  <button
-                    key={m.group.id}
-                    type="button"
-                    onClick={() => {
-                      onSelectGroup(m.group.id)
-                      setMenuOpen(false)
-                    }}
-                    className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl text-left transition-colors ${
-                      isActive
-                        ? 'bg-lime-400/15 text-lime-300'
-                        : 'text-zinc-200 hover:bg-zinc-800/80'
-                    }`}
-                  >
-                    <div className="min-w-0">
-                      <p className="text-xs font-bold truncate">
-                        {m.group.name}
-                      </p>
-                      <p className="text-[11px] text-zinc-500 truncate">
-                        @{m.member.nickname} ·{' '}
-                        {m.member.balance.toLocaleString('es-ES')} monedas
-                      </p>
-                    </div>
-                    {isActive && (
-                      <Check className="w-4 h-4 text-lime-400 shrink-0" />
-                    )}
-                  </button>
-                )
-              })}
-            </div>
-
-            <div className="border-t border-zinc-800 pt-1 mt-1 space-y-0.5">
-              <button
-                type="button"
-                onClick={() => {
-                  setMenuOpen(false)
-                  onOpenGroupModal()
-                }}
-                className="w-full flex items-center gap-2 px-2.5 py-2 rounded-xl text-xs font-semibold text-zinc-200 hover:bg-zinc-800/80 transition-colors"
-              >
-                <Plus className="w-3.5 h-3.5 text-lime-400" />
-                <span>Crear o unirse a grupo</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setMenuOpen(false)
-                  void onSignOut()
-                }}
-                className="w-full flex items-center gap-2 px-2.5 py-2 rounded-xl text-xs font-semibold text-rose-400 hover:bg-rose-500/10 transition-colors"
-              >
-                <LogOut className="w-3.5 h-3.5" />
-                <span>Cerrar sesión</span>
-              </button>
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* Derecha: Botón copiar invitación + saldo */}
-      <div className="flex items-center gap-2 shrink-0">
-        <button
-          type="button"
-          onClick={() => void handleCopyInvite()}
-          title={`Copiar enlace de invitación (${group.invite_code})`}
-          className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold transition-all ${
-            copied
-              ? 'bg-lime-400/15 border-lime-400/50 text-lime-300'
-              : 'bg-zinc-900 hover:bg-zinc-800 border-zinc-800 text-zinc-300'
-          }`}
-        >
-          {copied ? (
-            <>
-              <Check className="w-3.5 h-3.5 text-lime-400" />
-              <span>Copiado</span>
-            </>
-          ) : (
-            <>
-              <Copy className="w-3.5 h-3.5 text-zinc-400" />
-              <span>Invitar</span>
-            </>
-          )}
-        </button>
-
-        <div
-          title="Tu saldo actual"
-          className="flex items-center gap-1.5 rounded-full bg-zinc-900 border border-zinc-800 px-3 py-1 text-xs font-bold"
-        >
-          <Coins className="w-3.5 h-3.5 text-lime-400" />
-          <span className="text-lime-400">
-            {member.balance.toLocaleString('es-ES')}
-          </span>
-        </div>
-      </div>
-    </header>
-  )
-}
-````
-
 ## File: src/components/ProofImageModal.tsx
 ````typescript
 import { useEffect } from 'react'
@@ -1675,6 +1136,735 @@ export function ProofImageModal({
         </div>
       </div>
     </div>
+  )
+}
+````
+
+## File: src/components/PushPromptBanner.tsx
+````typescript
+import { useEffect, useState } from 'react'
+import { Bell, Loader2, X } from 'lucide-react'
+import {
+  type PushPromptState,
+  getPushPromptState,
+  subscribeUserToPush,
+} from '../lib/pushNotifications'
+
+const DISMISS_STORAGE_KEY = 'pirra_push_banner_dismissed'
+
+interface PushPromptBannerProps {
+  userId: string
+}
+
+export function PushPromptBanner({ userId }: PushPromptBannerProps) {
+  const [state, setState] = useState<PushPromptState | 'checking'>('checking')
+  const [subscribing, setSubscribing] = useState(false)
+  const [errorMessage, setErrorMessage] = useState<string | null>(null)
+  const [dismissed, setDismissed] = useState<boolean>(() => {
+    try {
+      return sessionStorage.getItem(DISMISS_STORAGE_KEY) === '1'
+    } catch {
+      return false
+    }
+  })
+
+  useEffect(() => {
+    let cancelled = false
+
+    void getPushPromptState(userId).then((resolvedState) => {
+      if (!cancelled) {
+        setState(resolvedState)
+      }
+    })
+
+    return () => {
+      cancelled = true
+    }
+  }, [userId])
+
+  const handleDismiss = () => {
+    setDismissed(true)
+    try {
+      sessionStorage.setItem(DISMISS_STORAGE_KEY, '1')
+    } catch {
+      // Ignorar si sessionStorage no está disponible
+    }
+  }
+
+  const handleSubscribe = async () => {
+    setSubscribing(true)
+    setErrorMessage(null)
+
+    try {
+      await subscribeUserToPush(userId)
+      setState('subscribed')
+    } catch (err) {
+      const message =
+        err instanceof Error
+          ? err.message
+          : 'No se pudieron activar los avisos.'
+      setErrorMessage(message)
+      if (typeof Notification !== 'undefined' && Notification.permission === 'denied') {
+        setState('denied')
+      }
+    } finally {
+      setSubscribing(false)
+    }
+  }
+
+  if (dismissed || state === 'checking' || state === 'unsupported' || state === 'subscribed') {
+    return null
+  }
+
+  if (state === 'denied' && !errorMessage) {
+    return null
+  }
+
+  if (state === 'ios-install-required') {
+    return (
+      <div className="rounded-xl bg-zinc-900/80 border border-zinc-800/90 px-3 py-2 flex items-center justify-between gap-2">
+        <p className="text-[11px] leading-snug text-zinc-300">
+          📲 En iPhone: pulsa Compartir → Añadir a pantalla de inicio para activar avisos
+        </p>
+        <button
+          type="button"
+          onClick={handleDismiss}
+          aria-label="Cerrar aviso"
+          className="text-zinc-500 hover:text-zinc-300 p-0.5 rounded-md transition-colors shrink-0"
+        >
+          <X className="w-3.5 h-3.5" />
+        </button>
+      </div>
+    )
+  }
+
+  return (
+    <div className="rounded-xl bg-zinc-900/80 border border-zinc-800/90 px-3 py-2 space-y-1.5">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <Bell className="w-3.5 h-3.5 text-lime-400 shrink-0" />
+          <span className="text-xs text-zinc-300 truncate">
+            Entérate al instante
+          </span>
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          {state === 'prompt' && (
+            <button
+              type="button"
+              onClick={() => void handleSubscribe()}
+              disabled={subscribing}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-lime-400 hover:bg-lime-300 disabled:opacity-60 text-zinc-950 font-bold text-xs px-2.5 py-1.5 transition-colors"
+            >
+              {subscribing && <Loader2 className="w-3 h-3 animate-spin" />}
+              <span>Activar avisos de apuestas</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={handleDismiss}
+            aria-label="Cerrar aviso"
+            className="text-zinc-500 hover:text-zinc-300 p-1 rounded-md transition-colors"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </div>
+
+      {errorMessage && (
+        <p className="text-[11px] text-rose-400 leading-snug">{errorMessage}</p>
+      )}
+    </div>
+  )
+}
+````
+
+## File: src/components/RankingTab.tsx
+````typescript
+import { useEffect, useMemo, useRef, useState } from 'react'
+import {
+  AlertCircle,
+  Check,
+  Clock,
+  Coins,
+  Handshake,
+  History,
+  LifeBuoy,
+  Loader2,
+  MessageCircle,
+  Pencil,
+  RefreshCw,
+  Trophy,
+  X,
+} from 'lucide-react'
+import { useNow } from '../hooks/useGroupBets'
+import {
+  formatCountdown,
+  getCurrentWeekSundayLimit,
+} from '../lib/betUtils'
+import {
+  buildWhatsAppShareMessage,
+  shareOnWhatsApp,
+} from '../lib/shareUtils'
+import type { Group, GroupMember, WeeklyHistory } from '../types/database'
+import { ShareCardButton } from './ShareCardButton'
+
+const RESCUE_COOLDOWN_MS = 24 * 60 * 60 * 1000
+
+interface RankingTabProps {
+  group: Group
+  currentMember: GroupMember
+  members: GroupMember[]
+  history: WeeklyHistory[]
+  loading: boolean
+  refreshing: boolean
+  error: string | null
+  onRefetch: () => Promise<void>
+  onUpdateStake: (stake: string) => Promise<Group>
+  onClaimRescue: () => Promise<GroupMember>
+  onMembershipChanged: () => Promise<void>
+}
+
+function formatCooldownRemaining(remainingMs: number): string {
+  const totalSeconds = Math.max(0, Math.ceil(remainingMs / 1000))
+  const hours = Math.floor(totalSeconds / 3600)
+  const minutes = Math.floor((totalSeconds % 3600) / 60)
+  const seconds = totalSeconds % 60
+  const pad2 = (n: number) => String(n).padStart(2, '0')
+  return `${pad2(hours)}h ${pad2(minutes)}m ${pad2(seconds)}s`
+}
+
+function formatWeekLabel(weekStartIso: string): string {
+  const date = new Date(weekStartIso)
+  if (!Number.isFinite(date.getTime())) return 'Semana anterior'
+  return `Semana del ${date.toLocaleDateString('es-ES', {
+    day: 'numeric',
+    month: 'short',
+  })}`
+}
+
+export function RankingTab({
+  group,
+  currentMember,
+  members,
+  history,
+  loading,
+  refreshing,
+  error,
+  onRefetch,
+  onUpdateStake,
+  onClaimRescue,
+  onMembershipChanged,
+}: RankingTabProps) {
+  const nowMs = useNow(1000)
+
+  const [editingStake, setEditingStake] = useState(false)
+  const [stakeDraft, setStakeDraft] = useState(group.weekly_stake)
+  const [savingStake, setSavingStake] = useState(false)
+  const [stakeError, setStakeError] = useState<string | null>(null)
+
+  const [claimingRescue, setClaimingRescue] = useState(false)
+  const [rescueError, setRescueError] = useState<string | null>(null)
+
+  const [shareFeedback, setShareFeedback] = useState<string | null>(null)
+  const shareTimeoutRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (shareTimeoutRef.current !== null) {
+        window.clearTimeout(shareTimeoutRef.current)
+      }
+    }
+  }, [])
+
+  const sundayCountdown = useMemo(() => {
+    const sundayLimit = getCurrentWeekSundayLimit(nowMs)
+    return formatCountdown(sundayLimit.toISOString(), nowMs)
+  }, [nowMs])
+
+  const effectiveCurrentMember = useMemo(
+    () =>
+      members.find((m) => m.user_id === currentMember.user_id) ?? currentMember,
+    [members, currentMember]
+  )
+
+  const rescueCooldownMs = useMemo(() => {
+    if (!effectiveCurrentMember.last_rescue_at) return 0
+    const lastMs = new Date(effectiveCurrentMember.last_rescue_at).getTime()
+    if (!Number.isFinite(lastMs)) return 0
+    return Math.max(0, lastMs + RESCUE_COOLDOWN_MS - nowMs)
+  }, [effectiveCurrentMember.last_rescue_at, nowMs])
+
+  const isBankrupt = effectiveCurrentMember.balance === 0
+  const leader = members[0] ?? null
+  const ruined = members.length >= 2 ? members[members.length - 1] : null
+
+  const handleStartEditStake = () => {
+    setStakeDraft(group.weekly_stake)
+    setStakeError(null)
+    setEditingStake(true)
+  }
+
+  const handleCancelEditStake = () => {
+    setStakeDraft(group.weekly_stake)
+    setStakeError(null)
+    setEditingStake(false)
+  }
+
+  const handleSaveStake = async () => {
+    const trimmed = stakeDraft.trim()
+    if (!trimmed) {
+      setStakeError('El pacto semanal no puede estar vacío')
+      return
+    }
+    if (trimmed.length > 100) {
+      setStakeError('Máximo 100 caracteres')
+      return
+    }
+
+    setSavingStake(true)
+    setStakeError(null)
+    try {
+      await onUpdateStake(trimmed)
+      await onMembershipChanged()
+      setEditingStake(false)
+    } catch (err) {
+      setStakeError(
+        err instanceof Error
+          ? err.message
+          : 'No se pudo actualizar el pacto semanal'
+      )
+    } finally {
+      setSavingStake(false)
+    }
+  }
+
+  const handleClaimRescue = async () => {
+    setClaimingRescue(true)
+    setRescueError(null)
+    try {
+      await onClaimRescue()
+      await onMembershipChanged()
+    } catch (err) {
+      setRescueError(
+        err instanceof Error
+          ? err.message
+          : 'No se pudo reclamar el rescate diario'
+      )
+    } finally {
+      setClaimingRescue(false)
+    }
+  }
+
+  const handleShareWhatsApp = async () => {
+    const message = buildWhatsAppShareMessage(
+      group,
+      leader ? { nickname: leader.nickname, balance: leader.balance } : null
+    )
+    const result = await shareOnWhatsApp(message)
+
+    setShareFeedback(
+      result === 'copied'
+        ? 'Mensaje copiado al portapapeles'
+        : 'Abriendo WhatsApp...'
+    )
+    if (shareTimeoutRef.current !== null) {
+      window.clearTimeout(shareTimeoutRef.current)
+    }
+    shareTimeoutRef.current = window.setTimeout(() => {
+      setShareFeedback(null)
+    }, 2500)
+  }
+
+  return (
+    <section className="space-y-4">
+      {/* Cabecera: título + cuenta atrás semanal */}
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <h2 className="text-sm font-semibold uppercase tracking-wider text-zinc-400">
+            Ranking del grupo
+          </h2>
+          <button
+            type="button"
+            onClick={() => void onRefetch()}
+            disabled={refreshing || loading}
+            aria-label="Actualizar ranking"
+            className="p-1.5 rounded-lg text-zinc-500 hover:text-zinc-200 hover:bg-zinc-900 transition-colors disabled:opacity-40"
+          >
+            <RefreshCw
+              className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin text-lime-400' : ''}`}
+            />
+          </button>
+        </div>
+
+        <div
+          title="Cierre de la temporada semanal (domingo 23:59)"
+          className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-bold tabular-nums ${
+            sundayCountdown.expired
+              ? 'bg-zinc-900 border-zinc-800 text-zinc-400'
+              : sundayCountdown.isUrgent
+                ? 'bg-rose-500/10 border-rose-500/30 text-rose-300'
+                : 'bg-zinc-900 border-zinc-800 text-zinc-300'
+          }`}
+        >
+          <Clock className="w-3 h-3 text-lime-400 shrink-0" />
+          <span>
+            {sundayCountdown.expired
+              ? 'Cierre semanal'
+              : `Cierra en ${sundayCountdown.label}`}
+          </span>
+        </div>
+      </div>
+
+      {/* Tarjeta destacada: El Pacto Semanal */}
+      <div className="rounded-2xl bg-gradient-to-br from-zinc-900 via-zinc-900 to-lime-950/30 border border-lime-400/25 p-4 shadow-lg shadow-black/30">
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <div className="w-8 h-8 rounded-xl bg-lime-400/15 border border-lime-400/30 flex items-center justify-center shrink-0">
+              <Handshake className="w-4 h-4 text-lime-400" />
+            </div>
+            <div>
+              <p className="text-[11px] font-bold uppercase tracking-wider text-lime-400">
+                El Pacto Semanal
+              </p>
+              <p className="text-[11px] text-zinc-500">
+                Lo que se juega el último al cerrar el domingo
+              </p>
+            </div>
+          </div>
+
+          {!editingStake && (
+            <button
+              type="button"
+              onClick={handleStartEditStake}
+              aria-label="Editar pacto semanal"
+              title="Editar pacto semanal"
+              className="p-1.5 rounded-lg text-zinc-400 hover:text-lime-300 hover:bg-zinc-800/80 transition-colors shrink-0"
+            >
+              <Pencil className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+
+        {editingStake ? (
+          <div className="mt-3 space-y-2">
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                value={stakeDraft}
+                onChange={(e) => setStakeDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault()
+                    void handleSaveStake()
+                  } else if (e.key === 'Escape') {
+                    handleCancelEditStake()
+                  }
+                }}
+                maxLength={100}
+                autoFocus
+                placeholder="Ej: El último paga la ronda 🍻"
+                className="flex-1 min-w-0 rounded-xl bg-zinc-950/90 border border-zinc-700 focus:border-lime-400 focus:outline-none px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-600"
+              />
+              <button
+                type="button"
+                onClick={() => void handleSaveStake()}
+                disabled={savingStake}
+                aria-label="Guardar pacto semanal"
+                className="p-2 rounded-xl bg-lime-400 text-zinc-950 hover:bg-lime-300 transition-colors disabled:opacity-50 shrink-0"
+              >
+                {savingStake ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Check className="w-4 h-4 stroke-[2.5]" />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={handleCancelEditStake}
+                disabled={savingStake}
+                aria-label="Cancelar edición"
+                className="p-2 rounded-xl bg-zinc-800 text-zinc-300 hover:bg-zinc-700 transition-colors disabled:opacity-50 shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            {stakeError && (
+              <p className="text-xs text-rose-400 font-medium">{stakeError}</p>
+            )}
+          </div>
+        ) : (
+          <p className="mt-3 text-base font-bold text-zinc-100 leading-snug break-words">
+            {group.weekly_stake}
+          </p>
+        )}
+      </div>
+
+      {/* Banner de Rescate por Bancarrota */}
+      {isBankrupt && (
+        <div className="rounded-2xl bg-gradient-to-r from-amber-500/15 via-rose-500/10 to-amber-500/15 border border-amber-400/40 p-4 space-y-3">
+          <div className="flex items-start gap-3">
+            <div className="w-9 h-9 rounded-xl bg-amber-400/20 border border-amber-400/40 flex items-center justify-center shrink-0">
+              <LifeBuoy className="w-5 h-5 text-amber-300" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <p className="text-sm font-extrabold text-amber-200">
+                ¡Estás en bancarrota (0 🪙)!
+              </p>
+              <p className="text-xs text-zinc-300 mt-0.5">
+                {rescueCooldownMs > 0
+                  ? `Ya usaste tu rescate diario. Podrás volver a pedir +150 🪙 en ${formatCooldownRemaining(rescueCooldownMs)}.`
+                  : 'Reclama tu rescate diario gratuito de +150 🪙 para seguir apostando.'}
+              </p>
+            </div>
+          </div>
+
+          {rescueError && (
+            <p className="text-xs text-rose-400 font-medium">{rescueError}</p>
+          )}
+
+          {rescueCooldownMs > 0 ? (
+            <div className="w-full rounded-xl bg-zinc-950/70 border border-zinc-800 px-3 py-2 text-center text-xs font-bold text-zinc-400 tabular-nums">
+              Disponible en {formatCooldownRemaining(rescueCooldownMs)}
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => void handleClaimRescue()}
+              disabled={claimingRescue}
+              className="w-full rounded-xl bg-amber-400 hover:bg-amber-300 text-zinc-950 font-black text-sm py-2.5 px-4 flex items-center justify-center gap-2 transition-colors disabled:opacity-60 shadow-[0_0_20px_rgba(251,191,36,0.25)]"
+            >
+              {claimingRescue ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>Reclamando...</span>
+                </>
+              ) : (
+                <span>Reclamar +150 🪙</span>
+              )}
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Lista de jugadores */}
+      {loading ? (
+        <div className="rounded-2xl bg-zinc-900/80 border border-zinc-800/80 p-8 flex flex-col items-center justify-center gap-2.5">
+          <Loader2 className="w-5 h-5 text-lime-400 animate-spin" />
+          <p className="text-xs text-zinc-500">Cargando clasificación...</p>
+        </div>
+      ) : error ? (
+        <div className="rounded-2xl bg-rose-500/10 border border-rose-500/30 p-4 flex items-start gap-3">
+          <AlertCircle className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
+          <div className="flex-1 min-w-0 space-y-2">
+            <p className="text-xs text-rose-300 font-medium">{error}</p>
+            <button
+              type="button"
+              onClick={() => void onRefetch()}
+              className="text-xs font-bold text-rose-200 underline underline-offset-2 hover:text-white"
+            >
+              Reintentar
+            </button>
+          </div>
+        </div>
+      ) : members.length === 0 ? (
+        <div className="rounded-2xl bg-zinc-900/80 border border-zinc-800/80 p-8 text-center space-y-2">
+          <Trophy className="w-7 h-7 text-zinc-600 mx-auto" />
+          <p className="text-sm font-semibold text-zinc-300">
+            Aún no hay jugadores en el ranking
+          </p>
+          <p className="text-xs text-zinc-500">
+            Invita a tus colegas por WhatsApp para empezar la semana.
+          </p>
+        </div>
+      ) : (
+        <div className="bg-zinc-900/90 border border-zinc-800/80 rounded-2xl divide-y divide-zinc-800/70 overflow-hidden">
+          {members.map((member, index) => {
+            const pos = index + 1
+            const isLeader = pos === 1
+            const isRuined = members.length >= 2 && pos === members.length
+            const isMe = member.user_id === currentMember.user_id
+
+            return (
+              <div
+                key={member.id}
+                className={`flex items-center justify-between gap-3 px-4 py-3.5 transition-colors ${
+                  isMe
+                    ? 'bg-lime-400/10 border-l-2 border-l-lime-400'
+                    : ''
+                }`}
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <span
+                    className={`w-7 h-7 rounded-lg flex items-center justify-center text-xs font-black shrink-0 ${
+                      isLeader
+                        ? 'bg-lime-400 text-zinc-950'
+                        : isRuined
+                          ? 'bg-rose-500/20 text-rose-300 border border-rose-500/30'
+                          : 'bg-zinc-800 text-zinc-300'
+                    }`}
+                  >
+                    {pos}
+                  </span>
+
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <p className="text-sm font-bold text-zinc-100 truncate">
+                        @{member.nickname}
+                      </p>
+
+                      {isMe && (
+                        <span className="inline-flex items-center rounded-md bg-lime-400/20 border border-lime-400/40 px-1.5 py-0.5 text-[10px] font-extrabold text-lime-300">
+                          Tú
+                        </span>
+                      )}
+
+                      {isLeader && (
+                        <span className="inline-flex items-center rounded-md bg-amber-400/15 border border-amber-400/35 px-1.5 py-0.5 text-[10px] font-bold text-amber-300">
+                          👑 Líder
+                        </span>
+                      )}
+
+                      {isRuined && (
+                        <span className="inline-flex items-center rounded-md bg-rose-500/15 border border-rose-500/35 px-1.5 py-0.5 text-[10px] font-bold text-rose-300">
+                          💀 Arruinado
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <Coins
+                    className={`w-3.5 h-3.5 ${
+                      member.balance === 0 ? 'text-rose-400' : 'text-lime-400'
+                    }`}
+                  />
+                  <span
+                    className={`text-sm font-extrabold tabular-nums ${
+                      member.balance === 0
+                        ? 'text-rose-400'
+                        : isLeader
+                          ? 'text-lime-400'
+                          : 'text-zinc-100'
+                    }`}
+                  >
+                    {member.balance.toLocaleString('es-ES')}
+                  </span>
+                </div>
+              </div>
+            )
+          })}
+        </div>
+      )}
+
+      {/* Botones de compartir: Tarjeta Story PNG + WhatsApp */}
+      <div className="space-y-2.5">
+        <ShareCardButton
+          variant="primary"
+          label="Compartir podio (Story)"
+          disabled={members.length === 0}
+          payload={{
+            kind: 'weekly-podium',
+            groupName: group.name,
+            weeklyStake: group.weekly_stake,
+            leader: leader
+              ? { nickname: leader.nickname, balance: leader.balance }
+              : null,
+            ruined: ruined
+              ? { nickname: ruined.nickname, balance: ruined.balance }
+              : null,
+            totalMembers: members.length,
+          }}
+        />
+
+        <button
+          type="button"
+          onClick={() => void handleShareWhatsApp()}
+          className="w-full rounded-2xl bg-[#25D366] hover:bg-[#22c35e] text-zinc-950 font-black text-sm py-3 px-4 flex items-center justify-center gap-2 transition-colors shadow-[0_0_20px_rgba(37,211,102,0.2)]"
+        >
+          <MessageCircle className="w-4 h-4 fill-zinc-950/15" />
+          <span>Compartir en WhatsApp</span>
+        </button>
+        {shareFeedback && (
+          <p className="text-center text-xs font-medium text-lime-400">
+            {shareFeedback}
+          </p>
+        )}
+      </div>
+
+      {/* Historial de semanas anteriores */}
+      {history.length > 0 && (
+        <div className="space-y-2.5 pt-2">
+          <div className="flex items-center gap-2">
+            <History className="w-4 h-4 text-zinc-400" />
+            <h3 className="text-xs font-bold uppercase tracking-wider text-zinc-400">
+              Semanas anteriores
+            </h3>
+          </div>
+
+          <div className="space-y-2">
+            {history.map((item) => (
+              <div
+                key={item.id}
+                className="rounded-2xl bg-zinc-900/70 border border-zinc-800/80 p-3.5 space-y-2"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-zinc-500">
+                    {formatWeekLabel(item.week_start)}
+                  </p>
+                  <ShareCardButton
+                    variant="compact"
+                    label="Story"
+                    payload={{
+                      kind: 'weekly-podium',
+                      groupName: group.name,
+                      weeklyStake: group.weekly_stake,
+                      leader: {
+                        nickname: item.winner_nickname,
+                        balance: item.winner_balance,
+                      },
+                      ruined: {
+                        nickname: item.loser_nickname,
+                        balance: item.loser_balance,
+                      },
+                      weekLabel: formatWeekLabel(item.week_start),
+                    }}
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-2 text-xs">
+                  <div className="rounded-xl bg-lime-400/10 border border-lime-400/20 px-2.5 py-2">
+                    <p className="text-[10px] font-bold text-lime-400">
+                      👑 Líder
+                    </p>
+                    <p className="font-bold text-zinc-100 truncate mt-0.5">
+                      @{item.winner_nickname}
+                    </p>
+                    <p className="text-[11px] text-lime-300 font-semibold tabular-nums">
+                      {item.winner_balance.toLocaleString('es-ES')} 🪙
+                    </p>
+                  </div>
+
+                  <div className="rounded-xl bg-rose-500/10 border border-rose-500/20 px-2.5 py-2">
+                    <p className="text-[10px] font-bold text-rose-400">
+                      💀 Arruinado
+                    </p>
+                    <p className="font-bold text-zinc-100 truncate mt-0.5">
+                      @{item.loser_nickname}
+                    </p>
+                    <p className="text-[11px] text-rose-300 font-semibold tabular-nums">
+                      {item.loser_balance.toLocaleString('es-ES')} 🪙
+                    </p>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </section>
   )
 }
 ````
@@ -2014,281 +2204,252 @@ export function ResolveBetModal({
 }
 ````
 
-## File: src/hooks/usePirraSession.ts
+## File: src/components/ShareCardButton.tsx
 ````typescript
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { Session, User } from '@supabase/supabase-js'
-import { supabase } from '../lib/supabase'
-import type { Group, GroupMember } from '../types/database'
+import { useEffect, useRef, useState } from 'react'
+import { Check, Download, Loader2, Share2 } from 'lucide-react'
+import {
+  shareOrDownloadStoryCard,
+  type StoryCardPayload,
+} from '../lib/storyCardGenerator'
 
-const ACTIVE_GROUP_STORAGE_KEY = 'pirra_active_group_id'
-
-export interface GroupMembership {
-  member: GroupMember
-  group: Group
+interface ShareCardButtonProps {
+  payload: StoryCardPayload
+  label?: string
+  variant?: 'compact' | 'primary' | 'secondary'
+  disabled?: boolean
+  className?: string
 }
 
-interface RawMembershipRow extends GroupMember {
-  groups: Group | null
-}
-
-function readJoinCodeFromUrl(): string | null {
-  if (typeof window === 'undefined') return null
-  const params = new URLSearchParams(window.location.search)
-  const raw = params.get('join')
-  if (!raw) return null
-  const normalized = raw.trim().toUpperCase()
-  return normalized.length > 0 ? normalized : null
-}
-
-function clearJoinCodeFromUrl(): void {
-  if (typeof window === 'undefined') return
-  const url = new URL(window.location.href)
-  if (!url.searchParams.has('join')) return
-  url.searchParams.delete('join')
-  const next = `${url.pathname}${url.search}${url.hash}`
-  window.history.replaceState({}, '', next)
-}
-
-function readStoredActiveGroupId(): string | null {
-  try {
-    return localStorage.getItem(ACTIVE_GROUP_STORAGE_KEY)
-  } catch {
-    return null
-  }
-}
-
-function writeStoredActiveGroupId(groupId: string | null): void {
-  try {
-    if (groupId) {
-      localStorage.setItem(ACTIVE_GROUP_STORAGE_KEY, groupId)
-    } else {
-      localStorage.removeItem(ACTIVE_GROUP_STORAGE_KEY)
-    }
-  } catch {
-    // Ignore storage errors (e.g. private browsing)
-  }
-}
-
-export function usePirraSession() {
-  const [session, setSession] = useState<Session | null>(null)
-  const [authLoading, setAuthLoading] = useState(true)
-  const [groupsLoading, setGroupsLoading] = useState(false)
-  const [memberships, setMemberships] = useState<GroupMembership[]>([])
-  const [activeGroupId, setActiveGroupId] = useState<string | null>(() =>
-    readStoredActiveGroupId()
+export function ShareCardButton({
+  payload,
+  label = 'Compartir Story',
+  variant = 'compact',
+  disabled = false,
+  className = '',
+}: ShareCardButtonProps) {
+  const [generating, setGenerating] = useState(false)
+  const [feedback, setFeedback] = useState<'shared' | 'downloaded' | 'error' | null>(
+    null
   )
-  const [pendingJoinCode, setPendingJoinCode] = useState<string | null>(() =>
-    readJoinCodeFromUrl()
-  )
+  const timeoutRef = useRef<number | null>(null)
 
-  const checkedWeekForGroupRef = useRef<string | null>(null)
-
-  const user: User | null = session?.user ?? null
-
-  const fetchMemberships = useCallback(async (userId: string) => {
-    setGroupsLoading(true)
-    try {
-      const { data, error } = await supabase
-        .from('group_members')
-        .select('*, groups(*)')
-        .eq('user_id', userId)
-
-      if (error) {
-        console.error('Error cargando grupos:', error.message)
-        return []
+  useEffect(() => {
+    return () => {
+      if (timeoutRef.current !== null) {
+        window.clearTimeout(timeoutRef.current)
       }
-
-      const rows = (data ?? []) as RawMembershipRow[]
-      const valid: GroupMembership[] = rows
-        .filter((row): row is RawMembershipRow & { groups: Group } => Boolean(row.groups))
-        .map((row) => ({
-          member: {
-            id: row.id,
-            group_id: row.group_id,
-            user_id: row.user_id,
-            nickname: row.nickname,
-            balance: row.balance,
-            last_rescue_at: row.last_rescue_at,
-          },
-          group: row.groups,
-        }))
-
-      setMemberships(valid)
-
-      const currentJoinCode = readJoinCodeFromUrl()
-      const invitedMatch = currentJoinCode
-        ? valid.find((m) => m.group.invite_code.toUpperCase() === currentJoinCode)
-        : undefined
-
-      if (invitedMatch) {
-        writeStoredActiveGroupId(invitedMatch.group.id)
-        setActiveGroupId(invitedMatch.group.id)
-        setPendingJoinCode(null)
-        clearJoinCodeFromUrl()
-      } else {
-        setActiveGroupId((prevId) => {
-          const storedId = prevId ?? readStoredActiveGroupId()
-          const stillMember = storedId && valid.some((m) => m.group.id === storedId)
-          const nextId = stillMember ? storedId : (valid[0]?.group.id ?? null)
-          writeStoredActiveGroupId(nextId)
-          return nextId
-        })
-      }
-
-      return valid
-    } finally {
-      setGroupsLoading(false)
     }
   }, [])
 
-  // Bootstrap auth session and subscribe to auth changes
-  useEffect(() => {
-    let mounted = true
-
-    supabase.auth.getSession().then(({ data }) => {
-      if (!mounted) return
-      setSession(data.session)
-      setAuthLoading(false)
-      if (data.session?.user) {
-        void fetchMemberships(data.session.user.id)
-      }
-    })
-
-    const {
-      data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, nextSession) => {
-      if (!mounted) return
-      setSession(nextSession)
-      setAuthLoading(false)
-
-      if (nextSession?.user) {
-        void fetchMemberships(nextSession.user.id)
-      } else {
-        setMemberships([])
-        setActiveGroupId(null)
-        checkedWeekForGroupRef.current = null
-      }
-    })
-
-    return () => {
-      mounted = false
-      subscription.unsubscribe()
+  const showTempFeedback = (status: 'shared' | 'downloaded' | 'error') => {
+    setFeedback(status)
+    if (timeoutRef.current !== null) {
+      window.clearTimeout(timeoutRef.current)
     }
-  }, [fetchMemberships])
+    timeoutRef.current = window.setTimeout(() => {
+      setFeedback(null)
+    }, 2400)
+  }
 
-  // Silently check and reset weekly season when active group loads
+  const handleClick = async () => {
+    if (generating || disabled) return
+    setGenerating(true)
+    try {
+      const result = await shareOrDownloadStoryCard(payload)
+      if (result === 'shared' || result === 'downloaded') {
+        showTempFeedback(result)
+      }
+    } catch {
+      showTempFeedback('error')
+    } finally {
+      setGenerating(false)
+    }
+  }
+
+  const variantClasses =
+    variant === 'primary'
+      ? 'w-full rounded-2xl bg-lime-400 hover:bg-lime-300 active:scale-[0.99] text-zinc-950 font-black text-sm py-3 px-4 shadow-[0_0_20px_rgba(163,230,53,0.25)]'
+      : variant === 'secondary'
+        ? 'w-full rounded-xl bg-zinc-800/90 hover:bg-zinc-800 active:scale-[0.99] border border-zinc-700/80 text-zinc-100 font-bold text-xs py-2.5 px-3.5'
+        : 'inline-flex rounded-xl bg-zinc-800/90 hover:bg-zinc-800 active:scale-95 border border-zinc-700/80 text-zinc-200 hover:text-lime-300 font-bold text-xs py-1.5 px-2.5'
+
+  const iconClass =
+    variant === 'primary'
+      ? 'w-4 h-4 shrink-0'
+      : 'w-3.5 h-3.5 shrink-0 text-lime-400'
+
+  const buttonText = generating
+    ? 'Generando...'
+    : feedback === 'shared'
+      ? '¡Compartida!'
+      : feedback === 'downloaded'
+        ? 'PNG guardado'
+        : feedback === 'error'
+          ? 'Error al exportar'
+          : label
+
+  return (
+    <button
+      type="button"
+      onClick={() => void handleClick()}
+      disabled={disabled || generating}
+      className={`flex items-center justify-center gap-1.5 transition-all disabled:opacity-50 disabled:cursor-not-allowed ${variantClasses} ${className}`}
+    >
+      {generating ? (
+        <Loader2 className={`${iconClass} animate-spin`} />
+      ) : feedback === 'shared' ? (
+        <Check className={iconClass} />
+      ) : feedback === 'downloaded' ? (
+        <Download className={iconClass} />
+      ) : (
+        <Share2 className={iconClass} />
+      )}
+      <span>{buttonText}</span>
+    </button>
+  )
+}
+````
+
+## File: src/hooks/useGroupRanking.ts
+````typescript
+import { useCallback, useEffect, useState } from 'react'
+import { supabase } from '../lib/supabase'
+import type { Group, GroupMember, WeeklyHistory } from '../types/database'
+
+interface RankingData {
+  members: GroupMember[]
+  history: WeeklyHistory[]
+}
+
+async function queryGroupRanking(groupId: string): Promise<RankingData> {
+  const [membersResult, historyResult] = await Promise.all([
+    supabase
+      .from('group_members')
+      .select('*')
+      .eq('group_id', groupId)
+      .order('balance', { ascending: false })
+      .order('nickname', { ascending: true }),
+    supabase
+      .from('weekly_history')
+      .select('*')
+      .eq('group_id', groupId)
+      .order('week_start', { ascending: false })
+      .order('created_at', { ascending: false }),
+  ])
+
+  if (membersResult.error) {
+    throw new Error(membersResult.error.message)
+  }
+  if (historyResult.error) {
+    throw new Error(historyResult.error.message)
+  }
+
+  return {
+    members: (membersResult.data ?? []) as GroupMember[],
+    history: (historyResult.data ?? []) as WeeklyHistory[],
+  }
+}
+
+export function useGroupRanking(groupId: string | null) {
+  const [members, setMembers] = useState<GroupMember[]>([])
+  const [history, setHistory] = useState<WeeklyHistory[]>([])
+  const [loadedGroupId, setLoadedGroupId] = useState<string | null>(null)
+  const [refreshing, setRefreshing] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  const loading = Boolean(groupId && loadedGroupId !== groupId)
+
   useEffect(() => {
-    if (!activeGroupId || !user) return
-    if (checkedWeekForGroupRef.current === activeGroupId) return
-    checkedWeekForGroupRef.current = activeGroupId
+    if (!groupId) return
 
     let cancelled = false
-    supabase
-      .rpc('check_and_reset_week', { p_group_id: activeGroupId })
-      .then(({ data: didReset, error }) => {
+
+    queryGroupRanking(groupId)
+      .then((data) => {
         if (cancelled) return
-        if (error) {
-          console.warn('No se pudo comprobar el reinicio semanal:', error.message)
-          return
-        }
-        if (didReset) {
-          void fetchMemberships(user.id)
-        }
+        setMembers(data.members)
+        setHistory(data.history)
+        setError(null)
+        setLoadedGroupId(groupId)
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return
+        setError(
+          err instanceof Error ? err.message : 'No se pudo cargar el ranking'
+        )
+        setLoadedGroupId(groupId)
       })
 
     return () => {
       cancelled = true
     }
-  }, [activeGroupId, user, fetchMemberships])
+  }, [groupId])
 
-  const selectGroup = useCallback((groupId: string) => {
-    checkedWeekForGroupRef.current = null
-    setActiveGroupId(groupId)
-    writeStoredActiveGroupId(groupId)
-  }, [])
+  const refetch = useCallback(async () => {
+    if (!groupId) return
+    setRefreshing(true)
+    setError(null)
+    try {
+      const data = await queryGroupRanking(groupId)
+      setMembers(data.members)
+      setHistory(data.history)
+      setLoadedGroupId(groupId)
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'No se pudo cargar el ranking'
+      )
+    } finally {
+      setRefreshing(false)
+    }
+  }, [groupId])
 
-  const createGroup = useCallback(
-    async (name: string, nickname: string): Promise<Group> => {
-      if (!user) throw new Error('Debes iniciar sesión primero')
+  const updateGroupStake = useCallback(
+    async (stake: string): Promise<Group> => {
+      if (!groupId) {
+        throw new Error('No hay ningún grupo activo seleccionado')
+      }
 
-      const { data, error } = await supabase.rpc('create_group_with_member', {
-        p_name: name.trim(),
-        p_nickname: nickname.trim(),
+      const { data, error: rpcError } = await supabase.rpc('update_group_stake', {
+        p_group_id: groupId,
+        p_stake: stake.trim(),
       })
 
-      if (error) throw new Error(error.message)
+      if (rpcError) {
+        throw new Error(rpcError.message)
+      }
 
-      const createdGroup = data as Group
-      writeStoredActiveGroupId(createdGroup.id)
-      setActiveGroupId(createdGroup.id)
-      checkedWeekForGroupRef.current = null
-      await fetchMemberships(user.id)
-      return createdGroup
+      return data as Group
     },
-    [user, fetchMemberships]
+    [groupId]
   )
 
-  const joinGroup = useCallback(
-    async (inviteCode: string, nickname: string): Promise<Group> => {
-      if (!user) throw new Error('Debes iniciar sesión primero')
+  const claimDailyRescue = useCallback(async (): Promise<GroupMember> => {
+    if (!groupId) {
+      throw new Error('No hay ningún grupo activo seleccionado')
+    }
 
-      const { data, error } = await supabase.rpc('join_group_by_code', {
-        p_invite_code: inviteCode.trim().toUpperCase(),
-        p_nickname: nickname.trim(),
-      })
+    const { data, error: rpcError } = await supabase.rpc('claim_daily_rescue', {
+      p_group_id: groupId,
+    })
 
-      if (error) throw new Error(error.message)
+    if (rpcError) {
+      throw new Error(rpcError.message)
+    }
 
-      const joinedGroup = data as Group
-      writeStoredActiveGroupId(joinedGroup.id)
-      setActiveGroupId(joinedGroup.id)
-      checkedWeekForGroupRef.current = null
-      setPendingJoinCode(null)
-      clearJoinCodeFromUrl()
-      await fetchMemberships(user.id)
-      return joinedGroup
-    },
-    [user, fetchMemberships]
-  )
-
-  const dismissPendingJoin = useCallback(() => {
-    setPendingJoinCode(null)
-    clearJoinCodeFromUrl()
-  }, [])
-
-  const signOut = useCallback(async () => {
-    await supabase.auth.signOut()
-    writeStoredActiveGroupId(null)
-    setActiveGroupId(null)
-    setMemberships([])
-    checkedWeekForGroupRef.current = null
-  }, [])
-
-  const refreshMemberships = useCallback(async () => {
-    if (!user) return
-    await fetchMemberships(user.id)
-  }, [user, fetchMemberships])
-
-  const activeMembership = useMemo(
-    () => memberships.find((m) => m.group.id === activeGroupId) ?? memberships[0] ?? null,
-    [memberships, activeGroupId]
-  )
+    await refetch()
+    return data as GroupMember
+  }, [groupId, refetch])
 
   return {
-    session,
-    user,
-    authLoading,
-    groupsLoading,
-    memberships,
-    activeMembership,
-    pendingJoinCode,
-    selectGroup,
-    createGroup,
-    joinGroup,
-    dismissPendingJoin,
-    signOut,
-    refreshMemberships,
+    members,
+    history,
+    loading,
+    refreshing,
+    error,
+    refetch,
+    updateGroupStake,
+    claimDailyRescue,
   }
 }
 ````
@@ -2424,6 +2585,1163 @@ export function formatFileSize(bytes: number): string {
   const kb = bytes / 1024
   if (kb < 1024) return `${kb.toFixed(0)} KB`
   return `${(kb / 1024).toFixed(1)} MB`
+}
+````
+
+## File: src/lib/pushNotifications.ts
+````typescript
+import { isSupabaseConfigured, supabase } from './supabase'
+
+export type PushPromptState =
+  | 'unsupported'
+  | 'ios-install-required'
+  | 'denied'
+  | 'subscribed'
+  | 'prompt'
+
+export function isIosDevice(): boolean {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') {
+    return false
+  }
+
+  const ua = navigator.userAgent || ''
+  const isClassicIos = /iPad|iPhone|iPod/i.test(ua)
+  const isIpadOs =
+    navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1
+
+  return isClassicIos || isIpadOs
+}
+
+export function isStandaloneMode(): boolean {
+  if (typeof window === 'undefined') {
+    return false
+  }
+
+  const mediaStandalone = window.matchMedia(
+    '(display-mode: standalone)'
+  ).matches
+  const iosStandalone =
+    (navigator as Navigator & { standalone?: boolean }).standalone === true
+
+  return mediaStandalone || iosStandalone
+}
+
+export function isPushSupported(): boolean {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') {
+    return false
+  }
+
+  return (
+    'serviceWorker' in navigator &&
+    'PushManager' in window &&
+    'Notification' in window
+  )
+}
+
+export function urlBase64ToUint8Array(
+  base64String: string
+): Uint8Array<ArrayBuffer> {
+  const trimmed = base64String.trim()
+  const padding = '='.repeat((4 - (trimmed.length % 4)) % 4)
+  const base64 = (trimmed + padding).replace(/-/g, '+').replace(/_/g, '/')
+  const rawData = window.atob(base64)
+  const buffer = new ArrayBuffer(rawData.length)
+  const outputArray = new Uint8Array(buffer)
+
+  for (let i = 0; i < rawData.length; i += 1) {
+    outputArray[i] = rawData.charCodeAt(i)
+  }
+
+  return outputArray
+}
+
+function arrayBufferToBase64Url(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer)
+  let binary = ''
+  for (let i = 0; i < bytes.byteLength; i += 1) {
+    binary += String.fromCharCode(bytes[i])
+  }
+  return window
+    .btoa(binary)
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '')
+}
+
+function extractSubscriptionKeys(subscription: PushSubscription): {
+  endpoint: string
+  p256dh: string
+  auth: string
+} {
+  const json = subscription.toJSON()
+  const endpoint = json.endpoint || subscription.endpoint
+
+  const p256dhKey = subscription.getKey('p256dh')
+  const authKey = subscription.getKey('auth')
+
+  const p256dh =
+    json.keys?.p256dh || (p256dhKey ? arrayBufferToBase64Url(p256dhKey) : '')
+  const auth =
+    json.keys?.auth || (authKey ? arrayBufferToBase64Url(authKey) : '')
+
+  if (!endpoint || !p256dh || !auth) {
+    throw new Error('La suscripción Push generada por el navegador es inválida.')
+  }
+
+  return { endpoint, p256dh, auth }
+}
+
+async function getReadyServiceWorker(
+  timeoutMs = 8000
+): Promise<ServiceWorkerRegistration | null> {
+  if (!('serviceWorker' in navigator)) {
+    return null
+  }
+
+  const existing = await navigator.serviceWorker.getRegistration()
+  if (existing?.active) {
+    return existing
+  }
+
+  let timeoutId: number | undefined
+  try {
+    const timeoutPromise = new Promise<null>((resolve) => {
+      timeoutId = window.setTimeout(() => resolve(null), timeoutMs)
+    })
+
+    return await Promise.race([
+      navigator.serviceWorker.ready,
+      timeoutPromise,
+    ])
+  } finally {
+    if (timeoutId !== undefined) {
+      window.clearTimeout(timeoutId)
+    }
+  }
+}
+
+export async function getPushPromptState(
+  userId: string
+): Promise<PushPromptState> {
+  // En iOS fuera de modo standalone, Safari oculta PushManager hasta instalar la PWA
+  if (isIosDevice() && !isStandaloneMode()) {
+    return 'ios-install-required'
+  }
+
+  if (!isPushSupported()) {
+    return 'unsupported'
+  }
+
+  if (Notification.permission === 'denied') {
+    return 'denied'
+  }
+
+  const registration = await getReadyServiceWorker()
+  if (!registration) {
+    return 'prompt'
+  }
+
+  const existingSubscription = await registration.pushManager.getSubscription()
+  if (!existingSubscription) {
+    return 'prompt'
+  }
+
+  if (!isSupabaseConfigured) {
+    return 'subscribed'
+  }
+
+  const { data, error } = await supabase
+    .from('push_subscriptions')
+    .select('id')
+    .eq('user_id', userId)
+    .eq('endpoint', existingSubscription.endpoint)
+    .maybeSingle()
+
+  if (error) {
+    return 'prompt'
+  }
+
+  return data ? 'subscribed' : 'prompt'
+}
+
+export async function subscribeUserToPush(userId: string): Promise<void> {
+  if (!isPushSupported()) {
+    throw new Error('Este navegador no soporta notificaciones Web Push.')
+  }
+
+  const vapidPublicKey = import.meta.env.VITE_VAPID_PUBLIC_KEY?.trim()
+  if (!vapidPublicKey) {
+    throw new Error(
+      'Falta configurar VITE_VAPID_PUBLIC_KEY en las variables de entorno.'
+    )
+  }
+
+  // Pedimos permiso directamente en el gesto del usuario (requerido en iOS/WebKit)
+  const permission =
+    Notification.permission === 'granted'
+      ? 'granted'
+      : await Notification.requestPermission()
+
+  if (permission !== 'granted') {
+    throw new Error(
+      permission === 'denied'
+        ? 'Has bloqueado los avisos en los ajustes del navegador.'
+        : 'No se concedió el permiso de notificaciones.'
+    )
+  }
+
+  const registration = await getReadyServiceWorker()
+  if (!registration) {
+    throw new Error(
+      'El Service Worker aún no está activo. Recarga la app e inténtalo de nuevo.'
+    )
+  }
+
+  const applicationServerKey = urlBase64ToUint8Array(vapidPublicKey)
+  let subscription = await registration.pushManager.getSubscription()
+
+  if (!subscription) {
+    subscription = await registration.pushManager.subscribe({
+      userVisibleOnly: true,
+      applicationServerKey,
+    })
+  }
+
+  let keys = extractSubscriptionKeys(subscription)
+
+  // Limpiamos posible fila previa del mismo usuario y endpoint antes de insertar
+  await supabase
+    .from('push_subscriptions')
+    .delete()
+    .eq('user_id', userId)
+    .eq('endpoint', keys.endpoint)
+
+  let { error: insertError } = await supabase
+    .from('push_subscriptions')
+    .insert({
+      user_id: userId,
+      endpoint: keys.endpoint,
+      p256dh: keys.p256dh,
+      auth: keys.auth,
+    })
+
+  // Si otro usuario usó este mismo navegador antes, renovamos la suscripción para obtener un endpoint único
+  if (insertError?.code === '23505') {
+    await subscription.unsubscribe()
+    subscription = await registration.pushManager.subscribe({
+      userVisibleOnly: true,
+      applicationServerKey,
+    })
+    keys = extractSubscriptionKeys(subscription)
+
+    const retry = await supabase.from('push_subscriptions').insert({
+      user_id: userId,
+      endpoint: keys.endpoint,
+      p256dh: keys.p256dh,
+      auth: keys.auth,
+    })
+    insertError = retry.error
+  }
+
+  if (insertError) {
+    throw new Error(insertError.message)
+  }
+}
+````
+
+## File: src/lib/shareUtils.ts
+````typescript
+import type { Group } from '../types/database'
+
+export function getGroupInviteUrl(inviteCode: string): string {
+  if (typeof window === 'undefined') {
+    return `/?join=${inviteCode}`
+  }
+  return `${window.location.origin}/?join=${inviteCode}`
+}
+
+export function buildWhatsAppShareMessage(
+  group: Pick<Group, 'name' | 'invite_code' | 'weekly_stake'>,
+  leaderInfo?: { nickname: string; balance: number } | null
+): string {
+  const inviteUrl = getGroupInviteUrl(group.invite_code)
+  const lines = [
+    `🍺🔥 *¡Únete a "${group.name}" en Pirra!*`,
+    leaderInfo
+      ? `👑 Ahora mismo manda *${leaderInfo.nickname}* con ${leaderInfo.balance.toLocaleString('es-ES')} 🪙.`
+      : `🎯 Demuestra quién manda en las apuestas del grupo.`,
+    `🤝 *El Pacto Semanal:* ${group.weekly_stake}`,
+    `👇 Entra aquí antes de que cierre la semana:\n${inviteUrl}`,
+  ]
+  return lines.join('\n\n')
+}
+
+export async function copyTextToClipboard(text: string): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(text)
+  } catch {
+    const textarea = document.createElement('textarea')
+    textarea.value = text
+    textarea.style.position = 'fixed'
+    textarea.style.opacity = '0'
+    document.body.appendChild(textarea)
+    textarea.select()
+    document.execCommand('copy')
+    document.body.removeChild(textarea)
+  }
+}
+
+export type WhatsAppShareResult = 'whatsapp' | 'copied'
+
+export async function shareOnWhatsApp(
+  message: string
+): Promise<WhatsAppShareResult> {
+  const waUrl = `https://wa.me/?text=${encodeURIComponent(message)}`
+
+  try {
+    const opened = window.open(waUrl, '_blank', 'noopener,noreferrer')
+    if (opened) {
+      return 'whatsapp'
+    }
+  } catch {
+    // Fallback to clipboard below
+  }
+
+  await copyTextToClipboard(message)
+  return 'copied'
+}
+````
+
+## File: src/lib/storyCardGenerator.ts
+````typescript
+import type { BetOption } from '../types/database'
+
+export interface ResolvedBetStoryPayload {
+  kind: 'resolved-bet'
+  groupName: string
+  title: string
+  winnerLabel: string
+  winnerOption: BetOption | null
+  totalPot: number
+  participantCount?: number
+  winnerPercent?: number
+  isDaily?: boolean
+  creatorNickname?: string
+}
+
+export interface WeeklyPodiumStoryPayload {
+  kind: 'weekly-podium'
+  groupName: string
+  weeklyStake: string
+  leader: { nickname: string; balance: number } | null
+  ruined: { nickname: string; balance: number } | null
+  weekLabel?: string
+  totalMembers?: number
+}
+
+export type StoryCardPayload =
+  | ResolvedBetStoryPayload
+  | WeeklyPodiumStoryPayload
+
+export type ShareStoryResult = 'shared' | 'downloaded' | 'cancelled'
+
+const STORY_WIDTH = 1080
+const STORY_HEIGHT = 1920
+const FONT_FAMILY =
+  'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif'
+
+function drawRoundedRect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number
+) {
+  const radius = Math.min(r, w / 2, h / 2)
+  ctx.beginPath()
+  ctx.moveTo(x + radius, y)
+  ctx.arcTo(x + w, y, x + w, y + h, radius)
+  ctx.arcTo(x + w, y + h, x, y + h, radius)
+  ctx.arcTo(x, y + h, x, y, radius)
+  ctx.arcTo(x, y, x + w, y, radius)
+  ctx.closePath()
+}
+
+function truncateLine(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxWidth: number
+): string {
+  if (ctx.measureText(text).width <= maxWidth) return text
+  const ellipsis = '…'
+  let truncated = text
+  while (
+    truncated.length > 1 &&
+    ctx.measureText(truncated + ellipsis).width > maxWidth
+  ) {
+    truncated = truncated.slice(0, -1)
+  }
+  return truncated.trimEnd() + ellipsis
+}
+
+function wrapText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxWidth: number,
+  maxLines: number
+): string[] {
+  const cleaned = text.replace(/\s+/g, ' ').trim()
+  if (!cleaned) return ['']
+
+  const words = cleaned.split(' ')
+  const lines: string[] = []
+  let currentLine = ''
+
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i]
+    const candidate = currentLine ? `${currentLine} ${word}` : word
+
+    if (ctx.measureText(candidate).width <= maxWidth) {
+      currentLine = candidate
+      continue
+    }
+
+    if (currentLine) {
+      lines.push(currentLine)
+      currentLine = word
+      if (lines.length === maxLines - 1) {
+        const remaining = words.slice(i).join(' ')
+        lines.push(truncateLine(ctx, remaining, maxWidth))
+        return lines
+      }
+    } else {
+      // Single very long word
+      if (lines.length === maxLines - 1) {
+        lines.push(truncateLine(ctx, words.slice(i).join(' '), maxWidth))
+        return lines
+      }
+      let slice = word
+      while (slice.length > 1 && ctx.measureText(slice).width > maxWidth) {
+        slice = slice.slice(0, -1)
+      }
+      lines.push(slice)
+      currentLine = word.slice(slice.length)
+    }
+  }
+
+  if (currentLine) {
+    lines.push(truncateLine(ctx, currentLine, maxWidth))
+  }
+
+  return lines.slice(0, maxLines)
+}
+
+function drawPill(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  text: string,
+  options: {
+    font: string
+    textColor: string
+    bgColor: string
+    borderColor: string
+    paddingX?: number
+    height?: number
+    maxWidth?: number
+  }
+): number {
+  const paddingX = options.paddingX ?? 30
+  const height = options.height ?? 58
+
+  ctx.save()
+  ctx.font = options.font
+  const displayText = options.maxWidth
+    ? truncateLine(ctx, text, options.maxWidth - paddingX * 2)
+    : text
+  const textWidth = ctx.measureText(displayText).width
+  const width = Math.ceil(textWidth + paddingX * 2)
+
+  drawRoundedRect(ctx, x, y, width, height, height / 2)
+  ctx.fillStyle = options.bgColor
+  ctx.fill()
+  ctx.lineWidth = 2
+  ctx.strokeStyle = options.borderColor
+  ctx.stroke()
+
+  ctx.fillStyle = options.textColor
+  ctx.textBaseline = 'middle'
+  ctx.textAlign = 'left'
+  ctx.fillText(displayText, x + paddingX, y + height / 2 + 1)
+  ctx.restore()
+
+  return width
+}
+
+function drawStoryBackground(
+  ctx: CanvasRenderingContext2D,
+  bottomGlowColor: string
+) {
+  // Base dark zinc-950
+  ctx.fillStyle = '#09090b'
+  ctx.fillRect(0, 0, STORY_WIDTH, STORY_HEIGHT)
+
+  // Top-right electric lime glow
+  const topGlow = ctx.createRadialGradient(
+    STORY_WIDTH * 0.85,
+    220,
+    40,
+    STORY_WIDTH * 0.85,
+    220,
+    780
+  )
+  topGlow.addColorStop(0, 'rgba(163, 230, 53, 0.22)')
+  topGlow.addColorStop(0.5, 'rgba(163, 230, 53, 0.06)')
+  topGlow.addColorStop(1, 'rgba(9, 9, 11, 0)')
+  ctx.fillStyle = topGlow
+  ctx.fillRect(0, 0, STORY_WIDTH, STORY_HEIGHT)
+
+  // Bottom-left secondary glow
+  const bottomGlow = ctx.createRadialGradient(
+    STORY_WIDTH * 0.16,
+    STORY_HEIGHT * 0.82,
+    40,
+    STORY_WIDTH * 0.16,
+    STORY_HEIGHT * 0.82,
+    740
+  )
+  bottomGlow.addColorStop(0, bottomGlowColor)
+  bottomGlow.addColorStop(1, 'rgba(9, 9, 11, 0)')
+  ctx.fillStyle = bottomGlow
+  ctx.fillRect(0, 0, STORY_WIDTH, STORY_HEIGHT)
+
+  // Subtle dot grid texture
+  ctx.save()
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.035)'
+  for (let gx = 48; gx < STORY_WIDTH; gx += 48) {
+    for (let gy = 48; gy < STORY_HEIGHT; gy += 48) {
+      ctx.beginPath()
+      ctx.arc(gx, gy, 1.5, 0, Math.PI * 2)
+      ctx.fill()
+    }
+  }
+  ctx.restore()
+
+  // Clean outer inset border
+  ctx.save()
+  drawRoundedRect(ctx, 36, 36, STORY_WIDTH - 72, STORY_HEIGHT - 72, 48)
+  ctx.lineWidth = 2
+  ctx.strokeStyle = 'rgba(163, 230, 53, 0.16)'
+  ctx.stroke()
+  ctx.restore()
+}
+
+function drawStoryHeader(ctx: CanvasRenderingContext2D, groupName: string) {
+  const topY = 96
+  const leftX = 84
+
+  // Logo badge
+  ctx.save()
+  ctx.shadowColor = 'rgba(163, 230, 53, 0.35)'
+  ctx.shadowBlur = 28
+  drawRoundedRect(ctx, leftX, topY, 84, 84, 24)
+  ctx.fillStyle = '#a3e635'
+  ctx.fill()
+  ctx.restore()
+
+  ctx.save()
+  ctx.fillStyle = '#09090b'
+  ctx.font = `900 50px ${FONT_FAMILY}`
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  ctx.fillText('P', leftX + 42, topY + 44)
+  ctx.restore()
+
+  // PIRRA wordmark + tagline
+  ctx.save()
+  ctx.textAlign = 'left'
+  ctx.textBaseline = 'top'
+  ctx.fillStyle = '#fafafa'
+  ctx.font = `900 38px ${FONT_FAMILY}`
+  ctx.fillText('PIRRA', leftX + 106, topY + 8)
+
+  ctx.fillStyle = '#71717a'
+  ctx.font = `700 20px ${FONT_FAMILY}`
+  ctx.fillText('APUESTAS SOCIALES', leftX + 106, topY + 54)
+  ctx.restore()
+
+  // Group name pill on right
+  const cleanGroup = groupName.trim() || 'Mi Grupo'
+  ctx.save()
+  const pillFont = `700 24px ${FONT_FAMILY}`
+  ctx.font = pillFont
+  const maxPillWidth = 420
+  const padX = 26
+  const label = truncateLine(ctx, cleanGroup, maxPillWidth - padX * 2)
+  const pillWidth = Math.ceil(ctx.measureText(label).width + padX * 2)
+  const pillX = STORY_WIDTH - 84 - pillWidth
+  const pillY = topY + 14
+
+  drawRoundedRect(ctx, pillX, pillY, pillWidth, 56, 28)
+  ctx.fillStyle = 'rgba(24, 24, 27, 0.92)'
+  ctx.fill()
+  ctx.lineWidth = 2
+  ctx.strokeStyle = 'rgba(63, 63, 70, 0.9)'
+  ctx.stroke()
+
+  ctx.fillStyle = '#e4e4e7'
+  ctx.textBaseline = 'middle'
+  ctx.textAlign = 'left'
+  ctx.fillText(label, pillX + padX, pillY + 29)
+  ctx.restore()
+}
+
+function drawStoryFooterWatermark(ctx: CanvasRenderingContext2D) {
+  const dividerY = 1690
+
+  // Subtle gradient divider
+  const lineGrad = ctx.createLinearGradient(84, dividerY, STORY_WIDTH - 84, dividerY)
+  lineGrad.addColorStop(0, 'rgba(163, 230, 53, 0)')
+  lineGrad.addColorStop(0.5, 'rgba(163, 230, 53, 0.45)')
+  lineGrad.addColorStop(1, 'rgba(163, 230, 53, 0)')
+  ctx.fillStyle = lineGrad
+  ctx.fillRect(84, dividerY, STORY_WIDTH - 168, 2)
+
+  // Watermark brand
+  ctx.save()
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+
+  // Large subtle watermark wordmark
+  ctx.fillStyle = '#a3e635'
+  ctx.font = `900 54px ${FONT_FAMILY}`
+  ctx.fillText('PIRRA', STORY_WIDTH / 2, 1766)
+
+  ctx.fillStyle = '#71717a'
+  ctx.font = `600 24px ${FONT_FAMILY}`
+  ctx.fillText(
+    'Empirra con tu grupo · Apuestas entre amigos',
+    STORY_WIDTH / 2,
+    1822
+  )
+  ctx.restore()
+}
+
+function renderResolvedBetStory(
+  ctx: CanvasRenderingContext2D,
+  payload: ResolvedBetStoryPayload
+) {
+  drawStoryBackground(ctx, 'rgba(163, 230, 53, 0.14)')
+  drawStoryHeader(ctx, payload.groupName)
+
+  const contentX = 84
+  const contentW = STORY_WIDTH - contentX * 2
+  let cursorY = 264
+
+  // Eyebrow badge
+  const eyebrowText = payload.isDaily
+    ? '✨  APUESTA DEL DÍA · RESUELTA'
+    : '✓  APUESTA RESUELTA'
+  drawPill(ctx, contentX, cursorY, eyebrowText, {
+    font: `800 24px ${FONT_FAMILY}`,
+    textColor: payload.isDaily ? '#fde68a' : '#bef264',
+    bgColor: payload.isDaily
+      ? 'rgba(251, 191, 36, 0.16)'
+      : 'rgba(163, 230, 53, 0.14)',
+    borderColor: payload.isDaily
+      ? 'rgba(251, 191, 36, 0.42)'
+      : 'rgba(163, 230, 53, 0.4)',
+    height: 60,
+    paddingX: 30,
+  })
+  cursorY += 102
+
+  // Bet Title
+  const titleFontSize =
+    payload.title.length > 85 ? 48 : payload.title.length > 48 ? 56 : 66
+  const titleLineHeight = Math.round(titleFontSize * 1.24)
+  ctx.save()
+  ctx.font = `900 ${titleFontSize}px ${FONT_FAMILY}`
+  ctx.fillStyle = '#fafafa'
+  ctx.textAlign = 'left'
+  ctx.textBaseline = 'top'
+
+  const titleLines = wrapText(ctx, payload.title, contentW, 4)
+  for (const line of titleLines) {
+    ctx.fillText(line, contentX, cursorY)
+    cursorY += titleLineHeight
+  }
+  ctx.restore()
+
+  if (payload.creatorNickname) {
+    cursorY += 12
+    ctx.save()
+    ctx.font = `600 26px ${FONT_FAMILY}`
+    ctx.fillStyle = '#a1a1aa'
+    ctx.textAlign = 'left'
+    ctx.textBaseline = 'top'
+    ctx.fillText(`Propuesta por @${payload.creatorNickname}`, contentX, cursorY)
+    ctx.restore()
+    cursorY += 54
+  } else {
+    cursorY += 28
+  }
+
+  // Hero Winner Card
+  cursorY = Math.max(cursorY + 24, 690)
+  const winnerFontSize = payload.winnerLabel.length > 36 ? 48 : 58
+  const winnerLineHeight = Math.round(winnerFontSize * 1.22)
+
+  ctx.save()
+  ctx.font = `900 ${winnerFontSize}px ${FONT_FAMILY}`
+  const winnerLines = wrapText(ctx, payload.winnerLabel, contentW - 104, 3)
+  ctx.restore()
+
+  const winnerCardH = 152 + winnerLines.length * winnerLineHeight + 52
+
+  ctx.save()
+  ctx.shadowColor = 'rgba(163, 230, 53, 0.22)'
+  ctx.shadowBlur = 44
+  drawRoundedRect(ctx, contentX, cursorY, contentW, winnerCardH, 40)
+  const winnerGrad = ctx.createLinearGradient(
+    contentX,
+    cursorY,
+    contentX + contentW,
+    cursorY + winnerCardH
+  )
+  winnerGrad.addColorStop(0, 'rgba(163, 230, 53, 0.20)')
+  winnerGrad.addColorStop(0.55, 'rgba(24, 24, 27, 0.96)')
+  winnerGrad.addColorStop(1, 'rgba(16, 185, 129, 0.14)')
+  ctx.fillStyle = winnerGrad
+  ctx.fill()
+  ctx.restore()
+
+  ctx.save()
+  drawRoundedRect(ctx, contentX, cursorY, contentW, winnerCardH, 40)
+  ctx.lineWidth = 3
+  ctx.strokeStyle = 'rgba(163, 230, 53, 0.6)'
+  ctx.stroke()
+  ctx.restore()
+
+  // Winner card header row
+  const winnerLabelText = payload.winnerOption
+    ? `🏆  OPCIÓN GANADORA (${payload.winnerOption})`
+    : '🏆  OPCIÓN GANADORA'
+  ctx.save()
+  ctx.font = `900 26px ${FONT_FAMILY}`
+  ctx.fillStyle = '#a3e635'
+  ctx.textAlign = 'left'
+  ctx.textBaseline = 'top'
+  ctx.fillText(winnerLabelText, contentX + 52, cursorY + 48)
+  ctx.restore()
+
+  if (
+    typeof payload.winnerPercent === 'number' &&
+    payload.winnerPercent > 0
+  ) {
+    const pctText = `${payload.winnerPercent}% del bote`
+    ctx.save()
+    ctx.font = `800 24px ${FONT_FAMILY}`
+    const pctW = Math.ceil(ctx.measureText(pctText).width + 44)
+    ctx.restore()
+    drawPill(
+      ctx,
+      contentX + contentW - 52 - pctW,
+      cursorY + 34,
+      pctText,
+      {
+        font: `800 24px ${FONT_FAMILY}`,
+        textColor: '#09090b',
+        bgColor: '#a3e635',
+        borderColor: '#a3e635',
+        height: 50,
+        paddingX: 22,
+      }
+    )
+  }
+
+  // Winner text lines
+  ctx.save()
+  ctx.font = `900 ${winnerFontSize}px ${FONT_FAMILY}`
+  ctx.fillStyle = '#ecfccb'
+  ctx.textAlign = 'left'
+  ctx.textBaseline = 'top'
+  let winnerTextY = cursorY + 118
+  for (const line of winnerLines) {
+    ctx.fillText(line, contentX + 52, winnerTextY)
+    winnerTextY += winnerLineHeight
+  }
+  ctx.restore()
+
+  cursorY += winnerCardH + 40
+
+  // Total Pot Card
+  const potCardH = 264
+  ctx.save()
+  drawRoundedRect(ctx, contentX, cursorY, contentW, potCardH, 36)
+  ctx.fillStyle = 'rgba(24, 24, 27, 0.92)'
+  ctx.fill()
+  ctx.lineWidth = 2
+  ctx.strokeStyle = 'rgba(63, 63, 70, 0.85)'
+  ctx.stroke()
+
+  // Left lime accent bar
+  drawRoundedRect(ctx, contentX + 28, cursorY + 44, 10, potCardH - 88, 5)
+  ctx.fillStyle = '#a3e635'
+  ctx.fill()
+
+  ctx.textAlign = 'left'
+  ctx.textBaseline = 'top'
+  ctx.fillStyle = '#a1a1aa'
+  ctx.font = `800 26px ${FONT_FAMILY}`
+  ctx.fillText('BOTE TOTAL EN JUEGO', contentX + 68, cursorY + 48)
+
+  ctx.fillStyle = '#a3e635'
+  ctx.font = `900 84px ${FONT_FAMILY}`
+  ctx.fillText(
+    `${payload.totalPot.toLocaleString('es-ES')} 🪙`,
+    contentX + 68,
+    cursorY + 100
+  )
+
+  if (typeof payload.participantCount === 'number' && payload.participantCount > 0) {
+    const label =
+      payload.participantCount === 1
+        ? '1 colega se empirró'
+        : `${payload.participantCount} colegas se empirraron`
+    ctx.fillStyle = '#d4d4d8'
+    ctx.font = `600 26px ${FONT_FAMILY}`
+    ctx.fillText(`👥  ${label}`, contentX + 68, cursorY + 204)
+  }
+  ctx.restore()
+
+  drawStoryFooterWatermark(ctx)
+}
+
+function renderWeeklyPodiumStory(
+  ctx: CanvasRenderingContext2D,
+  payload: WeeklyPodiumStoryPayload
+) {
+  drawStoryBackground(ctx, 'rgba(244, 63, 94, 0.16)')
+  drawStoryHeader(ctx, payload.groupName)
+
+  const contentX = 84
+  const contentW = STORY_WIDTH - contentX * 2
+  let cursorY = 248
+
+  // Eyebrow badge
+  const eyebrow = payload.weekLabel
+    ? `🏆  ${payload.weekLabel.toUpperCase()}`
+    : '🏆  PODIO SEMANAL'
+  drawPill(ctx, contentX, cursorY, eyebrow, {
+    font: `800 24px ${FONT_FAMILY}`,
+    textColor: '#bef264',
+    bgColor: 'rgba(163, 230, 53, 0.14)',
+    borderColor: 'rgba(163, 230, 53, 0.4)',
+    height: 58,
+    paddingX: 28,
+  })
+  cursorY += 88
+
+  // Headline
+  ctx.save()
+  ctx.font = `900 60px ${FONT_FAMILY}`
+  ctx.fillStyle = '#fafafa'
+  ctx.textAlign = 'left'
+  ctx.textBaseline = 'top'
+  const headlineLines = wrapText(ctx, payload.groupName, contentW, 2)
+  for (const line of headlineLines) {
+    ctx.fillText(line, contentX, cursorY)
+    cursorY += 72
+  }
+  ctx.restore()
+
+  cursorY += 28
+
+  // 1. 👑 LÍDER Card
+  const leaderCardH = 310
+  ctx.save()
+  ctx.shadowColor = 'rgba(163, 230, 53, 0.22)'
+  ctx.shadowBlur = 40
+  drawRoundedRect(ctx, contentX, cursorY, contentW, leaderCardH, 38)
+  const leaderGrad = ctx.createLinearGradient(
+    contentX,
+    cursorY,
+    contentX + contentW,
+    cursorY + leaderCardH
+  )
+  leaderGrad.addColorStop(0, 'rgba(163, 230, 53, 0.20)')
+  leaderGrad.addColorStop(0.55, 'rgba(24, 24, 27, 0.96)')
+  leaderGrad.addColorStop(1, 'rgba(251, 191, 36, 0.14)')
+  ctx.fillStyle = leaderGrad
+  ctx.fill()
+  ctx.restore()
+
+  ctx.save()
+  drawRoundedRect(ctx, contentX, cursorY, contentW, leaderCardH, 38)
+  ctx.lineWidth = 3
+  ctx.strokeStyle = 'rgba(163, 230, 53, 0.6)'
+  ctx.stroke()
+  ctx.restore()
+
+  drawPill(ctx, contentX + 46, cursorY + 40, '👑  LÍDER', {
+    font: `900 24px ${FONT_FAMILY}`,
+    textColor: '#09090b',
+    bgColor: '#a3e635',
+    borderColor: '#a3e635',
+    height: 50,
+    paddingX: 24,
+  })
+
+  ctx.save()
+  ctx.textAlign = 'left'
+  ctx.textBaseline = 'top'
+  if (payload.leader) {
+    ctx.font = `900 62px ${FONT_FAMILY}`
+    ctx.fillStyle = '#fafafa'
+    ctx.fillText(
+      truncateLine(ctx, `@${payload.leader.nickname}`, contentW - 92),
+      contentX + 46,
+      cursorY + 114
+    )
+
+    ctx.font = `900 54px ${FONT_FAMILY}`
+    ctx.fillStyle = '#a3e635'
+    ctx.fillText(
+      `${payload.leader.balance.toLocaleString('es-ES')} 🪙`,
+      contentX + 46,
+      cursorY + 206
+    )
+  } else {
+    ctx.font = `700 38px ${FONT_FAMILY}`
+    ctx.fillStyle = '#a1a1aa'
+    ctx.fillText('Sin líder todavía', contentX + 46, cursorY + 144)
+  }
+  ctx.restore()
+
+  cursorY += leaderCardH + 34
+
+  // 2. 💀 ARRUINADO Card
+  const ruinedCardH = 310
+  ctx.save()
+  ctx.shadowColor = 'rgba(244, 63, 94, 0.18)'
+  ctx.shadowBlur = 36
+  drawRoundedRect(ctx, contentX, cursorY, contentW, ruinedCardH, 38)
+  const ruinedGrad = ctx.createLinearGradient(
+    contentX,
+    cursorY,
+    contentX + contentW,
+    cursorY + ruinedCardH
+  )
+  ruinedGrad.addColorStop(0, 'rgba(244, 63, 94, 0.18)')
+  ruinedGrad.addColorStop(0.65, 'rgba(24, 24, 27, 0.96)')
+  ruinedGrad.addColorStop(1, 'rgba(24, 24, 27, 0.98)')
+  ctx.fillStyle = ruinedGrad
+  ctx.fill()
+  ctx.restore()
+
+  ctx.save()
+  drawRoundedRect(ctx, contentX, cursorY, contentW, ruinedCardH, 38)
+  ctx.lineWidth = 3
+  ctx.strokeStyle = 'rgba(244, 63, 94, 0.5)'
+  ctx.stroke()
+  ctx.restore()
+
+  drawPill(ctx, contentX + 46, cursorY + 40, '💀  ARRUINADO', {
+    font: `900 24px ${FONT_FAMILY}`,
+    textColor: '#ffe4e6',
+    bgColor: 'rgba(244, 63, 94, 0.25)',
+    borderColor: 'rgba(244, 63, 94, 0.6)',
+    height: 50,
+    paddingX: 24,
+  })
+
+  ctx.save()
+  ctx.textAlign = 'left'
+  ctx.textBaseline = 'top'
+  if (payload.ruined) {
+    ctx.font = `900 60px ${FONT_FAMILY}`
+    ctx.fillStyle = '#fafafa'
+    ctx.fillText(
+      truncateLine(ctx, `@${payload.ruined.nickname}`, contentW - 92),
+      contentX + 46,
+      cursorY + 114
+    )
+
+    ctx.font = `900 52px ${FONT_FAMILY}`
+    ctx.fillStyle = '#fb7185'
+    ctx.fillText(
+      `${payload.ruined.balance.toLocaleString('es-ES')} 🪙`,
+      contentX + 46,
+      cursorY + 206
+    )
+  } else {
+    ctx.font = `700 36px ${FONT_FAMILY}`
+    ctx.fillStyle = '#a1a1aa'
+    ctx.fillText(
+      'Falta otro colega para el duelo',
+      contentX + 46,
+      cursorY + 144
+    )
+  }
+  ctx.restore()
+
+  cursorY += ruinedCardH + 38
+
+  // 3. 🤝 EL PACTO SEMANAL Card
+  const stakeFontSize = payload.weeklyStake.length > 62 ? 36 : 42
+  const stakeLineHeight = Math.round(stakeFontSize * 1.28)
+  ctx.save()
+  ctx.font = `800 ${stakeFontSize}px ${FONT_FAMILY}`
+  const stakeLines = wrapText(ctx, payload.weeklyStake, contentW - 116, 3)
+  ctx.restore()
+
+  const stakeCardH = Math.max(
+    230,
+    134 + stakeLines.length * stakeLineHeight + 48
+  )
+
+  ctx.save()
+  drawRoundedRect(ctx, contentX, cursorY, contentW, stakeCardH, 36)
+  ctx.fillStyle = 'rgba(24, 24, 27, 0.94)'
+  ctx.fill()
+  ctx.lineWidth = 2
+  ctx.strokeStyle = 'rgba(163, 230, 53, 0.3)'
+  ctx.stroke()
+
+  // Left lime accent bar
+  drawRoundedRect(ctx, contentX + 28, cursorY + 40, 10, stakeCardH - 80, 5)
+  ctx.fillStyle = '#a3e635'
+  ctx.fill()
+
+  ctx.textAlign = 'left'
+  ctx.textBaseline = 'top'
+  ctx.font = `900 24px ${FONT_FAMILY}`
+  ctx.fillStyle = '#a3e635'
+  ctx.fillText('🤝  EL PACTO SEMANAL', contentX + 68, cursorY + 46)
+
+  ctx.font = `800 ${stakeFontSize}px ${FONT_FAMILY}`
+  ctx.fillStyle = '#f4f4f5'
+  let stakeY = cursorY + 102
+  for (const line of stakeLines) {
+    ctx.fillText(line, contentX + 68, stakeY)
+    stakeY += stakeLineHeight
+  }
+  ctx.restore()
+
+  drawStoryFooterWatermark(ctx)
+}
+
+function slugify(value: string): string {
+  const cleaned = value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 32)
+  return cleaned || 'story'
+}
+
+export async function generateStoryCardPng(payload: StoryCardPayload): Promise<{
+  blob: Blob
+  fileName: string
+  title: string
+  text: string
+}> {
+  const canvas = document.createElement('canvas')
+  canvas.width = STORY_WIDTH
+  canvas.height = STORY_HEIGHT
+
+  const ctx = canvas.getContext('2d')
+  if (!ctx) {
+    throw new Error('No se pudo inicializar el lienzo para generar la imagen')
+  }
+
+  if (payload.kind === 'resolved-bet') {
+    renderResolvedBetStory(ctx, payload)
+  } else {
+    renderWeeklyPodiumStory(ctx, payload)
+  }
+
+  const blob = await new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob(
+      (result) => {
+        if (result) {
+          resolve(result)
+        } else {
+          reject(new Error('No se pudo exportar la tarjeta en formato PNG'))
+        }
+      },
+      'image/png',
+      1
+    )
+  })
+
+  if (payload.kind === 'resolved-bet') {
+    return {
+      blob,
+      fileName: `pirra-apuesta-${slugify(payload.title)}.png`,
+      title: `Pirra · ${payload.title}`,
+      text: `🏆 Ganó "${payload.winnerLabel}" con un bote de ${payload.totalPot.toLocaleString('es-ES')} 🪙 en Pirra`,
+    }
+  }
+
+  return {
+    blob,
+    fileName: `pirra-podio-${slugify(payload.groupName)}.png`,
+    title: `Pirra · Podio semanal de ${payload.groupName}`,
+    text: `🏆 Podio semanal de ${payload.groupName} en Pirra · Pacto: ${payload.weeklyStake}`,
+  }
+}
+
+function triggerPngDownload(blob: Blob, fileName: string) {
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = fileName
+  link.rel = 'noopener'
+  document.body.appendChild(link)
+  link.click()
+  document.body.removeChild(link)
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
+export async function shareOrDownloadStoryCard(
+  payload: StoryCardPayload
+): Promise<ShareStoryResult> {
+  const { blob, fileName, title, text } = await generateStoryCardPng(payload)
+  const file = new File([blob], fileName, { type: 'image/png' })
+
+  if (
+    typeof navigator !== 'undefined' &&
+    typeof navigator.share === 'function'
+  ) {
+    const canShareFiles =
+      typeof navigator.canShare === 'function'
+        ? navigator.canShare({ files: [file] })
+        : false
+
+    if (canShareFiles) {
+      try {
+        await navigator.share({
+          files: [file],
+          title,
+          text,
+        })
+        return 'shared'
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          return 'cancelled'
+        }
+        // Fallback to PNG download if native share fails unexpectedly
+      }
+    }
+  }
+
+  triggerPngDownload(blob, fileName)
+  return 'downloaded'
 }
 ````
 
@@ -2648,6 +3966,111 @@ createRoot(document.getElementById('root')!).render(
     <App />
   </StrictMode>,
 )
+````
+
+## File: src/sw.ts
+````typescript
+/// <reference lib="webworker" />
+
+import { clientsClaim } from 'workbox-core'
+import { cleanupOutdatedCaches, precacheAndRoute } from 'workbox-precaching'
+
+declare let self: ServiceWorkerGlobalScope
+
+self.skipWaiting()
+clientsClaim()
+cleanupOutdatedCaches()
+precacheAndRoute(self.__WB_MANIFEST)
+
+interface PushPayload {
+  title?: string
+  body?: string
+  url?: string
+}
+
+self.addEventListener('push', (event: PushEvent) => {
+  let payload: PushPayload = {}
+
+  if (event.data) {
+    try {
+      payload = event.data.json() as PushPayload
+    } catch {
+      payload = { body: event.data.text() }
+    }
+  }
+
+  const title = payload.title?.trim() || 'Pirra'
+  const body =
+    payload.body?.trim() || 'Tienes novedades en tu grupo de apuestas'
+  const targetUrl = payload.url?.trim() || '/'
+
+  const options: NotificationOptions = {
+    body,
+    icon: '/pwa-192x192.png',
+    badge: '/pwa-192x192.png',
+    data: { url: targetUrl },
+  }
+
+  event.waitUntil(self.registration.showNotification(title, options))
+})
+
+self.addEventListener('notificationclick', (event: NotificationEvent) => {
+  event.notification.close()
+
+  const rawUrl =
+    typeof event.notification.data?.url === 'string' &&
+    event.notification.data.url.trim().length > 0
+      ? event.notification.data.url.trim()
+      : '/'
+
+  const targetUrl = new URL(rawUrl, self.location.origin).href
+
+  event.waitUntil(
+    (async () => {
+      const windowClients = await self.clients.matchAll({
+        type: 'window',
+        includeUncontrolled: true,
+      })
+
+      const sameOriginClient =
+        windowClients.find((client) => client.url === targetUrl) ??
+        windowClients.find((client) =>
+          client.url.startsWith(self.location.origin)
+        )
+
+      if (sameOriginClient) {
+        if (sameOriginClient.url !== targetUrl && 'navigate' in sameOriginClient) {
+          try {
+            await sameOriginClient.navigate(targetUrl)
+          } catch {
+            // Si la navegación falla en algún WebKit antiguo, al menos enfocamos la ventana
+          }
+        }
+        await sameOriginClient.focus()
+        return
+      }
+
+      if (self.clients.openWindow) {
+        await self.clients.openWindow(targetUrl)
+      }
+    })()
+  )
+})
+````
+
+## File: src/vite-env.d.ts
+````typescript
+/// <reference types="vite/client" />
+
+interface ImportMetaEnv {
+  readonly VITE_SUPABASE_URL?: string
+  readonly VITE_SUPABASE_ANON_KEY?: string
+  readonly VITE_VAPID_PUBLIC_KEY?: string
+}
+
+interface ImportMeta {
+  readonly env: ImportMetaEnv
+}
 ````
 
 ## File: supabase/migrations/001_initial_schema.sql
@@ -3420,10 +4843,383 @@ $$;
 grant execute on function public.get_group_bet_participant_counts(uuid) to authenticated;
 ````
 
-## File: .env.example
+## File: supabase/migrations/003_weekly_stake_and_fixes.sql
+````sql
+-- ============================================================================
+-- Pirra - Pacto semanal editable y mejoras en apuestas (003_weekly_stake_and_fixes.sql)
+-- 1. Columna `weekly_stake` en `public.groups`
+-- 2. RPC `update_group_stake` para miembros del grupo
+-- 3. Validación de 1 Apuesta del Día por día natural en `create_bet`
+-- 4. Control de resolución anticipada solo por creador en `resolve_bet`
+-- ============================================================================
+
+-- 1. Añadir pacto semanal a `public.groups`
+alter table public.groups
+  add column if not exists weekly_stake text not null default 'El último paga la ronda 🍻'
+  check (char_length(btrim(weekly_stake)) between 1 and 100);
+
+-- 2. RPC para actualizar el pacto semanal del grupo
+create or replace function public.update_group_stake(
+  p_group_id uuid,
+  p_stake text
+)
+returns public.groups
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_user_id uuid := auth.uid();
+  v_clean_stake text := btrim(coalesce(p_stake, ''));
+  v_group public.groups;
+begin
+  if v_user_id is null then
+    raise exception 'Usuario no autenticado';
+  end if;
+
+  if not public.is_group_member(p_group_id) then
+    raise exception 'No eres miembro de este grupo';
+  end if;
+
+  if char_length(v_clean_stake) = 0 then
+    raise exception 'El pacto semanal no puede estar vacío';
+  end if;
+
+  if char_length(v_clean_stake) > 100 then
+    raise exception 'El pacto semanal no puede superar los 100 caracteres';
+  end if;
+
+  update public.groups
+     set weekly_stake = v_clean_stake
+   where id = p_group_id
+  returning * into v_group;
+
+  if not found then
+    raise exception 'El grupo no existe';
+  end if;
+
+  return v_group;
+end;
+$$;
+
+-- 3. Actualizar `create_bet` con límite de 1 Apuesta del Día por día natural
+create or replace function public.create_bet(
+  p_group_id uuid,
+  p_title text,
+  p_option_a text,
+  p_option_b text,
+  p_closes_at timestamptz,
+  p_is_daily boolean default false
+)
+returns public.bets
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_user_id uuid := auth.uid();
+  v_is_daily boolean := coalesce(p_is_daily, false);
+  v_open_bets_count integer;
+  v_bonus_pot integer;
+  v_bet public.bets;
+begin
+  if v_user_id is null then
+    raise exception 'Usuario no autenticado';
+  end if;
+
+  if not public.is_group_member(p_group_id) then
+    raise exception 'No eres miembro de este grupo';
+  end if;
+
+  if char_length(btrim(coalesce(p_title, ''))) = 0 then
+    raise exception 'El título de la apuesta es obligatorio';
+  end if;
+
+  if char_length(btrim(coalesce(p_option_a, ''))) = 0
+     or char_length(btrim(coalesce(p_option_b, ''))) = 0 then
+    raise exception 'Ambas opciones son obligatorias';
+  end if;
+
+  if p_closes_at <= now() then
+    raise exception 'La fecha de cierre debe estar en el futuro';
+  end if;
+
+  if v_is_daily then
+    -- Bloqueamos la fila del grupo para evitar condiciones de carrera simultáneas
+    perform 1
+      from public.groups
+     where id = p_group_id
+     for update;
+
+    if exists (
+      select 1
+        from public.bets
+       where group_id = p_group_id
+         and is_daily = true
+         and date_trunc('day', created_at) = date_trunc('day', now())
+    ) then
+      raise exception 'Ya existe una Apuesta del Día hoy en este grupo';
+    end if;
+  else
+    select count(*)
+      into v_open_bets_count
+      from public.bets
+     where group_id = p_group_id
+       and creator_id = v_user_id
+       and status = 'open'
+       and is_daily = false;
+
+    if v_open_bets_count >= 2 then
+      raise exception 'No puedes tener más de 2 apuestas abiertas simultáneamente en este grupo';
+    end if;
+  end if;
+
+  v_bonus_pot := case when v_is_daily then 200 else 0 end;
+
+  insert into public.bets (
+    group_id,
+    creator_id,
+    title,
+    option_a,
+    option_b,
+    is_daily,
+    bonus_pot,
+    closes_at,
+    status
+  )
+  values (
+    p_group_id,
+    v_user_id,
+    btrim(p_title),
+    btrim(p_option_a),
+    btrim(p_option_b),
+    v_is_daily,
+    v_bonus_pot,
+    p_closes_at,
+    'open'
+  )
+  returning * into v_bet;
+
+  return v_bet;
+end;
+$$;
+
+-- 4. Actualizar `resolve_bet`: antes de `closes_at` solo resuelve el creador; después, cualquier miembro
+create or replace function public.resolve_bet(
+  p_bet_id uuid,
+  p_winner_option text,
+  p_proof_url text default null
+)
+returns public.bets
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_user_id uuid := auth.uid();
+  v_bet public.bets;
+  v_total_wagered bigint;
+  v_winning_pool bigint;
+  v_total_pot bigint;
+begin
+  if v_user_id is null then
+    raise exception 'Usuario no autenticado';
+  end if;
+
+  if p_winner_option not in ('A', 'B') then
+    raise exception 'La opción ganadora debe ser A o B';
+  end if;
+
+  select *
+    into v_bet
+    from public.bets
+   where id = p_bet_id
+   for update;
+
+  if not found then
+    raise exception 'La apuesta no existe';
+  end if;
+
+  if v_bet.status = 'resolved' then
+    raise exception 'Esta apuesta ya ha sido resuelta';
+  end if;
+
+  if not public.is_group_member(v_bet.group_id) then
+    raise exception 'No eres miembro del grupo de esta apuesta';
+  end if;
+
+  if now() < v_bet.closes_at and v_bet.creator_id <> v_user_id then
+    raise exception 'Solo el creador puede resolver la apuesta antes de su fecha de cierre';
+  end if;
+
+  select coalesce(sum(amount), 0)
+    into v_total_wagered
+    from public.wagers
+   where bet_id = p_bet_id;
+
+  select coalesce(sum(amount), 0)
+    into v_winning_pool
+    from public.wagers
+   where bet_id = p_bet_id
+     and chosen_option = p_winner_option;
+
+  if v_total_wagered > 0 then
+    if v_winning_pool > 0 then
+      -- Reparto proporcional parimutuel incluyendo bonus_pot (redondeo hacia abajo)
+      v_total_pot := v_total_wagered + coalesce(v_bet.bonus_pot, 0);
+
+      update public.group_members gm
+         set balance = gm.balance + floor((w.amount::numeric * v_total_pot::numeric) / v_winning_pool::numeric)::integer
+        from public.wagers w
+       where w.bet_id = p_bet_id
+         and w.chosen_option = p_winner_option
+         and gm.group_id = v_bet.group_id
+         and gm.user_id = w.user_id;
+    else
+      -- Nadie acertó: se devuelve el importe apostado a cada participante (sin repartir el bonus)
+      update public.group_members gm
+         set balance = gm.balance + w.amount
+        from public.wagers w
+       where w.bet_id = p_bet_id
+         and gm.group_id = v_bet.group_id
+         and gm.user_id = w.user_id;
+    end if;
+  end if;
+
+  update public.bets
+     set status = 'resolved',
+         winner_option = p_winner_option,
+         proof_image_url = p_proof_url
+   where id = p_bet_id
+  returning * into v_bet;
+
+  return v_bet;
+end;
+$$;
+
+-- 5. Permisos de ejecución para usuarios autenticados
+grant execute on function public.update_group_stake(uuid, text) to authenticated;
+grant execute on function public.create_bet(uuid, text, text, text, timestamptz, boolean) to authenticated;
+grant execute on function public.resolve_bet(uuid, text, text) to authenticated;
 ````
-VITE_SUPABASE_URL=https://tu-proyecto.supabase.co
-VITE_SUPABASE_ANON_KEY=tu-anon-key-aqui
+
+## File: supabase/migrations/004_bet_reactions.sql
+````sql
+-- ============================================================================
+-- Pirra - Reacciones rápidas en apuestas (004_bet_reactions.sql)
+-- 1. Tabla `public.bet_reactions` con unicidad por (bet_id, user_id, emoji)
+-- 2. Índices de consulta
+-- 3. Políticas RLS para lectura, inserción y borrado por miembros del grupo
+-- ============================================================================
+
+-- 1. Tabla de reacciones
+create table public.bet_reactions (
+  id uuid primary key default gen_random_uuid(),
+  bet_id uuid not null references public.bets(id) on delete cascade,
+  user_id uuid not null references auth.users(id) on delete cascade,
+  emoji text not null check (emoji in ('🔥', '😂', '💀', '🤡')),
+  created_at timestamptz not null default now(),
+  unique (bet_id, user_id, emoji)
+);
+
+-- 2. Índices de rendimiento
+create index idx_bet_reactions_bet_id on public.bet_reactions(bet_id);
+create index idx_bet_reactions_user_id on public.bet_reactions(user_id);
+
+-- 3. Row Level Security (RLS)
+alter table public.bet_reactions enable row level security;
+
+-- Miembros del grupo pueden leer las reacciones de las apuestas de su grupo
+create policy "bet_reactions_select_member"
+  on public.bet_reactions
+  for select
+  to authenticated
+  using (
+    exists (
+      select 1
+      from public.bets b
+      where b.id = bet_reactions.bet_id
+        and public.is_group_member(b.group_id)
+    )
+  );
+
+-- Miembros del grupo pueden insertar sus propias reacciones
+create policy "bet_reactions_insert_self_member"
+  on public.bet_reactions
+  for insert
+  to authenticated
+  with check (
+    user_id = auth.uid()
+    and exists (
+      select 1
+      from public.bets b
+      where b.id = bet_reactions.bet_id
+        and public.is_group_member(b.group_id)
+    )
+  );
+
+-- Miembros del grupo pueden borrar sus propias reacciones
+create policy "bet_reactions_delete_self_member"
+  on public.bet_reactions
+  for delete
+  to authenticated
+  using (
+    user_id = auth.uid()
+    and exists (
+      select 1
+      from public.bets b
+      where b.id = bet_reactions.bet_id
+        and public.is_group_member(b.group_id)
+    )
+  );
+````
+
+## File: supabase/migrations/005_push_subscriptions.sql
+````sql
+-- ============================================================================
+-- Pirra - Suscripciones Web Push (005_push_subscriptions.sql)
+-- 1. Tabla `public.push_subscriptions` para almacenar endpoints VAPID por usuario
+-- 2. Índice por `user_id`
+-- 3. Políticas RLS: cada usuario autenticado solo puede leer, insertar y borrar
+--    sus propias suscripciones
+-- ============================================================================
+
+-- 1. Tabla de suscripciones Push
+create table public.push_subscriptions (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  endpoint text unique not null,
+  p256dh text not null,
+  auth text not null,
+  created_at timestamptz not null default now()
+);
+
+-- 2. Índice de rendimiento
+create index idx_push_subscriptions_user_id on public.push_subscriptions(user_id);
+
+-- 3. Row Level Security (RLS)
+alter table public.push_subscriptions enable row level security;
+
+-- Cada usuario autenticado solo puede leer sus propias suscripciones
+create policy "push_subscriptions_select_own"
+  on public.push_subscriptions
+  for select
+  to authenticated
+  using (user_id = auth.uid());
+
+-- Cada usuario autenticado solo puede insertar sus propias suscripciones
+create policy "push_subscriptions_insert_own"
+  on public.push_subscriptions
+  for insert
+  to authenticated
+  with check (user_id = auth.uid());
+
+-- Cada usuario autenticado solo puede borrar sus propias suscripciones
+create policy "push_subscriptions_delete_own"
+  on public.push_subscriptions
+  for delete
+  to authenticated
+  using (user_id = auth.uid());
 ````
 
 ## File: .gitignore
@@ -3570,47 +5366,6 @@ If you are developing a production application, we recommend enabling type-aware
 See the [Oxlint rules documentation](https://oxc.rs/docs/guide/usage/linter/rules) for the full list of rules and categories.
 ````
 
-## File: tsconfig.app.json
-````json
-{
-  "compilerOptions": {
-    "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.app.tsbuildinfo",
-    "target": "es2023",
-    "lib": ["ES2023", "DOM"],
-    "module": "esnext",
-    "types": ["vite/client"],
-    "allowArbitraryExtensions": true,
-    "skipLibCheck": true,
-
-    /* Bundler mode */
-    "moduleResolution": "bundler",
-    "allowImportingTsExtensions": true,
-    "verbatimModuleSyntax": true,
-    "moduleDetection": "force",
-    "noEmit": true,
-    "jsx": "react-jsx",
-
-    /* Linting */
-    "noUnusedLocals": true,
-    "noUnusedParameters": true,
-    "erasableSyntaxOnly": true,
-    "noFallthroughCasesInSwitch": true
-  },
-  "include": ["src"]
-}
-````
-
-## File: tsconfig.json
-````json
-{
-  "files": [],
-  "references": [
-    { "path": "./tsconfig.app.json" },
-    { "path": "./tsconfig.node.json" }
-  ]
-}
-````
-
 ## File: tsconfig.node.json
 ````json
 {
@@ -3638,6 +5393,1709 @@ See the [Oxlint rules documentation](https://oxc.rs/docs/guide/usage/linter/rule
 }
 ````
 
+## File: tsconfig.sw.json
+````json
+{
+  "compilerOptions": {
+    "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.sw.tsbuildinfo",
+    "target": "es2023",
+    "lib": ["ES2023", "WebWorker"],
+    "module": "esnext",
+    "skipLibCheck": true,
+
+    /* Bundler mode */
+    "moduleResolution": "bundler",
+    "allowImportingTsExtensions": true,
+    "verbatimModuleSyntax": true,
+    "moduleDetection": "force",
+    "noEmit": true,
+
+    /* Linting */
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "erasableSyntaxOnly": true,
+    "noFallthroughCasesInSwitch": true
+  },
+  "include": ["src/sw.ts"]
+}
+````
+
+## File: src/components/AuthScreen.tsx
+````typescript
+import { useState, type FormEvent } from 'react'
+import { Loader2, Mail, Lock, Sparkles, ArrowRight } from 'lucide-react'
+import { isSupabaseConfigured, supabase } from '../lib/supabase'
+import { PENDING_JOIN_CODE_STORAGE_KEY } from '../hooks/usePirraSession'
+
+type AuthMode = 'login' | 'signup'
+
+interface AuthScreenProps {
+  pendingJoinCode: string | null
+}
+
+function mapAuthError(message: string): string {
+  const lower = message.toLowerCase()
+  if (lower.includes('invalid login credentials')) {
+    return 'Email o contraseña incorrectos.'
+  }
+  if (lower.includes('user already registered')) {
+    return 'Ya existe una cuenta con este email. Prueba a entrar.'
+  }
+  if (lower.includes('password should be at least')) {
+    return 'La contraseña debe tener al menos 6 caracteres.'
+  }
+  if (lower.includes('email not confirmed')) {
+    return 'Confirma tu email antes de entrar.'
+  }
+  if (lower.includes('unable to validate email')) {
+    return 'Introduce un email válido.'
+  }
+  if (lower.includes('provider is not enabled')) {
+    return 'El inicio de sesión con Google no está habilitado.'
+  }
+  if (lower.includes('access_denied')) {
+    return 'Acceso cancelado. Inténtalo de nuevo.'
+  }
+  return message
+}
+
+function GoogleIcon() {
+  return (
+    <svg className="w-5 h-5 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+      <path
+        fill="#4285F4"
+        d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17z"
+      />
+      <path
+        fill="#34A853"
+        d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24z"
+      />
+      <path
+        fill="#FBBC05"
+        d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14z"
+      />
+      <path
+        fill="#EA4335"
+        d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96z"
+      />
+    </svg>
+  )
+}
+
+export function AuthScreen({ pendingJoinCode }: AuthScreenProps) {
+  const [mode, setMode] = useState<AuthMode>('login')
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
+  const [loading, setLoading] = useState(false)
+  const [googleLoading, setGoogleLoading] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [infoMessage, setInfoMessage] = useState<string | null>(null)
+
+  const isBusy = loading || googleLoading
+
+  const handleGoogleSignIn = async () => {
+    setError(null)
+    setInfoMessage(null)
+
+    if (pendingJoinCode) {
+      try {
+        sessionStorage.setItem(PENDING_JOIN_CODE_STORAGE_KEY, pendingJoinCode)
+      } catch {
+        // Ignore storage errors (e.g. private browsing)
+      }
+    }
+
+    setGoogleLoading(true)
+    try {
+      const { error: oauthError } = await supabase.auth.signInWithOAuth({
+        provider: 'google',
+        options: {
+          redirectTo: window.location.href,
+        },
+      })
+      if (oauthError) {
+        const mapped = mapAuthError(oauthError.message)
+        setError(
+          mapped === oauthError.message
+            ? 'No se pudo iniciar sesión con Google. Inténtalo de nuevo.'
+            : mapped
+        )
+        setGoogleLoading(false)
+      }
+    } catch {
+      setError('No se pudo conectar con Google. Inténtalo de nuevo.')
+      setGoogleLoading(false)
+    }
+  }
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault()
+    setError(null)
+    setInfoMessage(null)
+
+    const trimmedEmail = email.trim()
+    if (!trimmedEmail || !password) {
+      setError('Introduce tu email y contraseña.')
+      return
+    }
+
+    setLoading(true)
+    try {
+      if (mode === 'login') {
+        const { error: signInError } = await supabase.auth.signInWithPassword({
+          email: trimmedEmail,
+          password,
+        })
+        if (signInError) {
+          setError(mapAuthError(signInError.message))
+        }
+      } else {
+        const { data, error: signUpError } = await supabase.auth.signUp({
+          email: trimmedEmail,
+          password,
+        })
+        if (signUpError) {
+          setError(mapAuthError(signUpError.message))
+        } else if (data.user && !data.session) {
+          setInfoMessage(
+            'Cuenta creada. Revisa tu correo para confirmar tu cuenta y luego entra.'
+          )
+          setMode('login')
+        }
+      }
+    } catch {
+      setError('Ha ocurrido un error inesperado. Inténtalo de nuevo.')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const toggleMode = (nextMode: AuthMode) => {
+    setMode(nextMode)
+    setError(null)
+    setInfoMessage(null)
+  }
+
+  return (
+    <div className="min-h-dvh bg-zinc-950 text-zinc-100 flex items-center justify-center px-4 py-8">
+      <div className="w-full max-w-md space-y-6">
+        {/* Branding */}
+        <div className="flex flex-col items-center text-center space-y-3">
+          <div className="w-14 h-14 rounded-2xl bg-lime-400 text-zinc-950 font-black text-3xl flex items-center justify-center shadow-[0_0_32px_rgba(163,230,53,0.4)]">
+            P
+          </div>
+          <div className="flex items-baseline gap-2">
+            <h1 className="text-3xl font-black tracking-wider text-zinc-50">
+              PIRRA
+            </h1>
+            <span className="w-2.5 h-2.5 rounded-full bg-rose-500 shadow-[0_0_12px_rgba(244,63,94,0.85)]" />
+          </div>
+          <p className="text-sm text-zinc-400">
+            Apuestas sociales entre colegas. Sin dinero real, solo pique sano.
+          </p>
+        </div>
+
+        {pendingJoinCode && (
+          <div className="rounded-2xl bg-lime-400/10 border border-lime-400/30 px-4 py-3 flex items-center gap-3">
+            <Sparkles className="w-4 h-4 text-lime-400 shrink-0" />
+            <p className="text-xs text-lime-200 leading-relaxed">
+              Tienes una invitación al grupo{' '}
+              <span className="font-mono font-bold text-lime-300 tracking-wider">
+                {pendingJoinCode}
+              </span>
+              . Entra o crea cuenta para unirte.
+            </p>
+          </div>
+        )}
+
+        {!isSupabaseConfigured && (
+          <div className="rounded-2xl bg-rose-500/10 border border-rose-500/30 px-4 py-3 text-xs text-rose-300">
+            Faltan las variables <code className="font-mono">VITE_SUPABASE_URL</code>{' '}
+            y <code className="font-mono">VITE_SUPABASE_ANON_KEY</code> en{' '}
+            <code className="font-mono">.env</code>.
+          </div>
+        )}
+
+        {/* Card */}
+        <div className="bg-zinc-900/90 border border-zinc-800/80 rounded-2xl p-5 shadow-xl shadow-black/40 space-y-5">
+          {/* Google OAuth primary button */}
+          <button
+            type="button"
+            onClick={handleGoogleSignIn}
+            disabled={isBusy}
+            className="w-full py-3 px-4 rounded-xl bg-white hover:bg-zinc-100 disabled:opacity-60 disabled:cursor-not-allowed text-zinc-950 font-bold text-sm transition-colors shadow-sm flex items-center justify-center gap-3"
+          >
+            {googleLoading ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin text-zinc-700" />
+                <span>Conectando con Google...</span>
+              </>
+            ) : (
+              <>
+                <GoogleIcon />
+                <span>Continuar con Google</span>
+              </>
+            )}
+          </button>
+
+          {/* Divider */}
+          <div className="relative flex items-center">
+            <div className="flex-grow border-t border-zinc-800" />
+            <span className="mx-3 shrink-0 text-xs font-medium text-zinc-500">
+              o con tu email
+            </span>
+            <div className="flex-grow border-t border-zinc-800" />
+          </div>
+
+          {/* Toggle Entrar / Crear cuenta */}
+          <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-zinc-950 border border-zinc-800/80">
+            <button
+              type="button"
+              onClick={() => toggleMode('login')}
+              className={`py-2 rounded-lg text-xs font-bold transition-colors ${
+                mode === 'login'
+                  ? 'bg-lime-400 text-zinc-950 shadow-sm'
+                  : 'text-zinc-400 hover:text-zinc-200'
+              }`}
+            >
+              Entrar
+            </button>
+            <button
+              type="button"
+              onClick={() => toggleMode('signup')}
+              className={`py-2 rounded-lg text-xs font-bold transition-colors ${
+                mode === 'signup'
+                  ? 'bg-lime-400 text-zinc-950 shadow-sm'
+                  : 'text-zinc-400 hover:text-zinc-200'
+              }`}
+            >
+              Crear cuenta
+            </button>
+          </div>
+
+          <form onSubmit={handleSubmit} className="space-y-4">
+            <div className="space-y-1.5">
+              <label
+                htmlFor="auth-email"
+                className="block text-xs font-semibold text-zinc-300"
+              >
+                Email
+              </label>
+              <div className="relative">
+                <Mail className="w-4 h-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <input
+                  id="auth-email"
+                  type="email"
+                  autoComplete="email"
+                  required
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="tu@email.com"
+                  className="w-full rounded-xl bg-zinc-950 border border-zinc-800 pl-10 pr-3.5 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-lime-400/60"
+                />
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label
+                htmlFor="auth-password"
+                className="block text-xs font-semibold text-zinc-300"
+              >
+                Contraseña
+              </label>
+              <div className="relative">
+                <Lock className="w-4 h-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <input
+                  id="auth-password"
+                  type="password"
+                  autoComplete={
+                    mode === 'login' ? 'current-password' : 'new-password'
+                  }
+                  required
+                  minLength={6}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Mínimo 6 caracteres"
+                  className="w-full rounded-xl bg-zinc-950 border border-zinc-800 pl-10 pr-3.5 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-lime-400/60"
+                />
+              </div>
+            </div>
+
+            {error && (
+              <div
+                role="alert"
+                className="rounded-xl bg-rose-500/10 border border-rose-500/30 px-3.5 py-2.5 text-xs text-rose-300"
+              >
+                {error}
+              </div>
+            )}
+
+            {infoMessage && (
+              <div
+                role="status"
+                className="rounded-xl bg-lime-400/10 border border-lime-400/30 px-3.5 py-2.5 text-xs text-lime-300"
+              >
+                {infoMessage}
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={isBusy}
+              className="w-full py-3 rounded-xl bg-lime-400 hover:bg-lime-300 disabled:opacity-60 disabled:cursor-not-allowed text-zinc-950 font-black text-sm tracking-wide transition-colors shadow-[0_0_24px_rgba(163,230,53,0.25)] flex items-center justify-center gap-2"
+            >
+              {loading ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>{mode === 'login' ? 'Entrando...' : 'Creando cuenta...'}</span>
+                </>
+              ) : (
+                <>
+                  <span>{mode === 'login' ? 'Entrar a Pirra' : 'Crear cuenta'}</span>
+                  <ArrowRight className="w-4 h-4" />
+                </>
+              )}
+            </button>
+          </form>
+        </div>
+      </div>
+    </div>
+  )
+}
+````
+
+## File: src/components/CreateBetForm.tsx
+````typescript
+import { useMemo, useState } from 'react'
+import {
+  AlertCircle,
+  Clock,
+  Info,
+  Loader2,
+  Rocket,
+  ShieldAlert,
+  Sparkles,
+  Zap,
+} from 'lucide-react'
+import type { CreateBetInput } from '../hooks/useGroupBets'
+import { useNow } from '../hooks/useGroupBets'
+import {
+  computeClosesAtForDuration,
+  formatClosesAtLabel,
+} from '../lib/betUtils'
+
+interface BetTemplate {
+  id: string
+  title: string
+  optionA: string
+  optionB: string
+}
+
+const QUICK_BET_TEMPLATES: readonly BetTemplate[] = [
+  {
+    id: 'late',
+    title: '¿Llega tarde hoy?',
+    optionA: 'Sí',
+    optionB: 'No',
+  },
+  {
+    id: 'party',
+    title: '¿Se lía esta noche?',
+    optionA: 'Se lía',
+    optionB: 'A casa',
+  },
+  {
+    id: 'round',
+    title: '¿Quién paga la ronda?',
+    optionA: 'Él/Ella',
+    optionB: 'Otro',
+  },
+  {
+    id: 'promise',
+    title: '¿Cumple lo que dijo?',
+    optionA: 'Cumple',
+    optionB: 'Humo',
+  },
+  {
+    id: 'asleep',
+    title: '¿Se queda dormido?',
+    optionA: 'Sí',
+    optionB: 'No',
+  },
+  {
+    id: 'flake',
+    title: '¿Cancela a última hora?',
+    optionA: 'Bomba de humo',
+    optionB: 'Aparece',
+  },
+  {
+    id: 'last-drink',
+    title: '¿Pide la penúltima?',
+    optionA: 'Cae fijo',
+    optionB: 'Se retira',
+  },
+] as const
+
+const DURATION_OPTIONS = [
+  { hours: 1, label: '1h' },
+  { hours: 3, label: '3h' },
+  { hours: 12, label: '12h' },
+  { hours: 24, label: '24h' },
+] as const
+
+const MAX_FREE_ACTIVE_BETS = 2
+
+interface CreateBetFormProps {
+  activeFreeBetsCount: number
+  onCreateBet: (input: CreateBetInput) => Promise<unknown>
+  onSuccessRedirect: () => void
+}
+
+export function CreateBetForm({
+  activeFreeBetsCount,
+  onCreateBet,
+  onSuccessRedirect,
+}: CreateBetFormProps) {
+  const [title, setTitle] = useState('')
+  const [optionA, setOptionA] = useState('Sí')
+  const [optionB, setOptionB] = useState('No')
+  const [durationHours, setDurationHours] = useState<number>(3)
+  const [isDaily, setIsDaily] = useState(false)
+  const [submitting, setSubmitting] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  // Refresca cada 30s para que la hora estimada y el ajuste al domingo 23:59 estén siempre al día
+  const nowMs = useNow(30_000)
+
+  const closePreview = useMemo(
+    () => computeClosesAtForDuration(durationHours, nowMs),
+    [durationHours, nowMs]
+  )
+
+  const isFreeLimitReached = activeFreeBetsCount >= MAX_FREE_ACTIVE_BETS
+  const isBlockedByLimit = isFreeLimitReached && !isDaily
+
+  const hasValidFields =
+    title.trim().length > 0 &&
+    optionA.trim().length > 0 &&
+    optionB.trim().length > 0
+
+  const canSubmit =
+    !submitting &&
+    !isBlockedByLimit &&
+    !closePreview.isWeekClosed &&
+    hasValidFields
+
+  const applyTemplate = (template: BetTemplate) => {
+    setTitle(template.title)
+    setOptionA(template.optionA)
+    setOptionB(template.optionB)
+    setError(null)
+  }
+
+  const handleRandomTemplate = () => {
+    const candidates = QUICK_BET_TEMPLATES.filter(
+      (tpl) =>
+        tpl.title !== title ||
+        tpl.optionA !== optionA ||
+        tpl.optionB !== optionB
+    )
+    const pool = candidates.length > 0 ? candidates : QUICK_BET_TEMPLATES
+    const randomIndex = Math.floor(Math.random() * pool.length)
+    applyTemplate(pool[randomIndex])
+  }
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!canSubmit) return
+
+    const freshClose = computeClosesAtForDuration(durationHours, Date.now())
+    if (freshClose.isWeekClosed) {
+      setError(
+        'La semana actual ya está cerrando (domingo 23:59). Inténtalo en la nueva semana.'
+      )
+      return
+    }
+
+    setSubmitting(true)
+    setError(null)
+    try {
+      await onCreateBet({
+        title: title.trim(),
+        optionA: optionA.trim(),
+        optionB: optionB.trim(),
+        closesAt: freshClose.closesAt.toISOString(),
+        isDaily,
+      })
+
+      setTitle('')
+      setOptionA('Sí')
+      setOptionB('No')
+      setDurationHours(3)
+      setIsDaily(false)
+      onSuccessRedirect()
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'No se pudo crear la apuesta'
+      )
+      setSubmitting(false)
+    }
+  }
+
+  return (
+    <section className="space-y-4">
+      {/* Cabecera + indicador discreto anti-spam */}
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <h2 className="text-sm font-semibold uppercase tracking-wider text-zinc-400">
+            Nueva apuesta
+          </h2>
+          <p className="text-xs text-zinc-500 mt-1">
+            Lanza un reto rápido al grupo para que tus colegas se empirren.
+          </p>
+        </div>
+
+        <span
+          className={`shrink-0 inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-bold border ${
+            isFreeLimitReached
+              ? 'bg-amber-400/10 border-amber-400/35 text-amber-300'
+              : 'bg-zinc-900 border-zinc-800 text-zinc-400'
+          }`}
+        >
+          Tus apuestas libres activas: {activeFreeBetsCount}/{MAX_FREE_ACTIVE_BETS}
+        </span>
+      </div>
+
+      {/* Aviso claro si alcanzó el límite de 2 apuestas libres activas */}
+      {isBlockedByLimit && (
+        <div className="rounded-2xl bg-amber-400/10 border border-amber-400/30 px-3.5 py-3 flex items-start gap-2.5 text-amber-200">
+          <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+          <div className="space-y-0.5 text-xs">
+            <p className="font-bold text-amber-200">
+              Límite de apuestas libres alcanzado ({activeFreeBetsCount}/{MAX_FREE_ACTIVE_BETS})
+            </p>
+            <p className="text-amber-200/80 leading-relaxed">
+              Resuelve alguna de tus apuestas activas para lanzar otra apuesta libre, o activa el switch de{' '}
+              <span className="font-semibold text-amber-100">Apuesta del Día</span>{' '}
+              más abajo.
+            </p>
+          </div>
+        </div>
+      )}
+
+      <form
+        onSubmit={(e) => void handleSubmit(e)}
+        className="bg-zinc-900/90 border border-zinc-800/80 rounded-2xl p-4 space-y-4 shadow-lg shadow-black/30"
+      >
+        {/* Ideas rápidas */}
+        <div className="space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-zinc-300">
+              <Zap className="w-3.5 h-3.5 text-lime-400" />
+              Ideas rápidas
+            </span>
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={handleRandomTemplate}
+              className="shrink-0 inline-flex items-center gap-1 rounded-full bg-zinc-950 border border-lime-400/35 px-2.5 py-1 text-[11px] font-bold text-lime-300 hover:bg-lime-400/10 hover:border-lime-400/60 active:scale-95 transition-all disabled:opacity-50"
+            >
+              🎲 Aleatoria
+            </button>
+          </div>
+
+          <div
+            className="flex items-center gap-2 overflow-x-auto pb-1 -mx-1 px-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+            role="group"
+            aria-label="Plantillas rápidas de apuesta"
+          >
+            {QUICK_BET_TEMPLATES.map((tpl) => {
+              const isSelected =
+                title === tpl.title &&
+                optionA === tpl.optionA &&
+                optionB === tpl.optionB
+
+              return (
+                <button
+                  key={tpl.id}
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => applyTemplate(tpl)}
+                  className={`shrink-0 rounded-full px-3 py-1.5 text-xs font-semibold border transition-all active:scale-95 disabled:opacity-50 ${
+                    isSelected
+                      ? 'bg-lime-400/15 border-lime-400 text-lime-300 shadow-[0_0_12px_rgba(163,230,53,0.16)]'
+                      : 'bg-zinc-950 border-zinc-800 text-zinc-300 hover:border-zinc-700 hover:text-zinc-100'
+                  }`}
+                >
+                  {tpl.title}
+                </button>
+              )
+            })}
+          </div>
+        </div>
+
+        {/* Título */}
+        <div className="space-y-1.5">
+          <label
+            htmlFor="bet-title"
+            className="block text-xs font-semibold text-zinc-300"
+          >
+            Título de la apuesta
+          </label>
+          <textarea
+            id="bet-title"
+            rows={2}
+            maxLength={160}
+            required
+            disabled={submitting}
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            placeholder="¿Llega Carlos tarde hoy?"
+            className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3.5 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-lime-400/60 resize-none disabled:opacity-50"
+          />
+        </div>
+
+        {/* Opciones A y B */}
+        <div className="grid grid-cols-2 gap-2.5">
+          <div className="space-y-1.5">
+            <label
+              htmlFor="bet-option-a"
+              className="block text-xs font-semibold text-lime-400"
+            >
+              Opción A
+            </label>
+            <input
+              id="bet-option-a"
+              type="text"
+              maxLength={60}
+              required
+              disabled={submitting}
+              value={optionA}
+              onChange={(e) => setOptionA(e.target.value)}
+              placeholder="Sí"
+              className="w-full rounded-xl bg-zinc-950 border border-lime-400/30 px-3 py-2.5 text-sm font-semibold text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-lime-400 disabled:opacity-50"
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <label
+              htmlFor="bet-option-b"
+              className="block text-xs font-semibold text-rose-400"
+            >
+              Opción B
+            </label>
+            <input
+              id="bet-option-b"
+              type="text"
+              maxLength={60}
+              required
+              disabled={submitting}
+              value={optionB}
+              onChange={(e) => setOptionB(e.target.value)}
+              placeholder="No"
+              className="w-full rounded-xl bg-zinc-950 border border-rose-500/30 px-3 py-2.5 text-sm font-semibold text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-rose-500 disabled:opacity-50"
+            />
+          </div>
+        </div>
+
+        {/* Duración hasta el cierre */}
+        <div className="space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-zinc-300">
+              Duración hasta el cierre
+            </span>
+            <span className="inline-flex items-center gap-1 text-[11px] font-medium text-zinc-400">
+              <Clock className="w-3 h-3 text-lime-400" />
+              Cierra {formatClosesAtLabel(closePreview.closesAt, nowMs)}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-4 gap-2">
+            {DURATION_OPTIONS.map((opt) => {
+              const selected = durationHours === opt.hours
+              return (
+                <button
+                  key={opt.hours}
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => setDurationHours(opt.hours)}
+                  className={`py-2.5 rounded-xl text-xs font-extrabold border transition-all ${
+                    selected
+                      ? 'bg-lime-400/15 border-lime-400 text-lime-300 shadow-[0_0_16px_rgba(163,230,53,0.15)]'
+                      : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
+                  } disabled:opacity-50`}
+                >
+                  {opt.label}
+                </button>
+              )
+            })}
+          </div>
+
+          {/* Aviso de ajuste automático por regla de cierre semanal (domingo 23:59) */}
+          {closePreview.wasClamped && (
+            <div className="rounded-xl bg-amber-400/10 border border-amber-400/25 px-3 py-2 flex items-start gap-2 text-[11px] text-amber-200">
+              <Info className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+              <span>
+                La duración seleccionada supera el fin de semana. Se ha ajustado automáticamente al cierre semanal:{' '}
+                <strong className="text-amber-100">domingo a las 23:59</strong>.
+              </span>
+            </div>
+          )}
+
+          {closePreview.isWeekClosed && (
+            <div className="rounded-xl bg-rose-500/10 border border-rose-500/30 px-3 py-2 flex items-start gap-2 text-[11px] text-rose-300">
+              <AlertCircle className="w-3.5 h-3.5 text-rose-400 shrink-0 mt-0.5" />
+              <span>
+                El cierre semanal (domingo 23:59) acaba de alcanzarse. Espera unos instantes al inicio de la nueva semana.
+              </span>
+            </div>
+          )}
+        </div>
+
+        {/* Switch Apuesta del Día */}
+        <div
+          className={`rounded-2xl border p-3.5 transition-all ${
+            isDaily
+              ? 'bg-amber-400/10 border-amber-400/40 shadow-[0_0_20px_rgba(251,191,36,0.1)]'
+              : 'bg-zinc-950/80 border-zinc-800/90'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5 min-w-0">
+              <span
+                className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 mt-0.5 ${
+                  isDaily
+                    ? 'bg-amber-400 text-zinc-950'
+                    : 'bg-zinc-900 border border-zinc-800 text-amber-400'
+                }`}
+              >
+                <Sparkles className="w-4 h-4" />
+              </span>
+              <div className="min-w-0">
+                <p className="text-xs font-bold text-zinc-100 leading-snug">
+                  Marcar como Apuesta del Día (+200 🪙 bote extra)
+                </p>
+                <p className="text-[11px] text-zinc-400 mt-0.5">
+                  Aparecerá destacada arriba del Feed y no consume tu límite de apuestas libres.
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              role="switch"
+              aria-checked={isDaily}
+              aria-label="Marcar como Apuesta del Día (+200 bote extra)"
+              disabled={submitting}
+              onClick={() => setIsDaily((prev) => !prev)}
+              className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none disabled:opacity-50 ${
+                isDaily ? 'bg-amber-400' : 'bg-zinc-700'
+              }`}
+            >
+              <span
+                aria-hidden="true"
+                className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-zinc-950 shadow transition duration-200 ${
+                  isDaily ? 'translate-x-5' : 'translate-x-0'
+                }`}
+              />
+            </button>
+          </div>
+        </div>
+
+        {error && (
+          <div className="rounded-xl bg-rose-500/10 border border-rose-500/30 px-3.5 py-2.5 text-xs text-rose-300 flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
+            <span>{error}</span>
+          </div>
+        )}
+
+        {/* Botón Lanzar apuesta */}
+        <button
+          type="submit"
+          disabled={!canSubmit}
+          className={`w-full py-3.5 rounded-2xl font-black text-sm tracking-wide transition-all flex items-center justify-center gap-2 disabled:opacity-45 disabled:shadow-none disabled:cursor-not-allowed ${
+            isDaily
+              ? 'bg-amber-400 hover:bg-amber-300 text-zinc-950 shadow-[0_0_24px_rgba(251,191,36,0.28)]'
+              : 'bg-lime-400 hover:bg-lime-300 text-zinc-950 shadow-[0_0_24px_rgba(163,230,53,0.28)]'
+          }`}
+        >
+          {submitting ? (
+            <>
+              <Loader2 className="w-4 h-4 animate-spin" />
+              <span>Lanzando apuesta...</span>
+            </>
+          ) : (
+            <>
+              <Rocket className="w-4 h-4" />
+              <span>Lanzar apuesta</span>
+            </>
+          )}
+        </button>
+      </form>
+    </section>
+  )
+}
+````
+
+## File: src/components/Header.tsx
+````typescript
+import { useEffect, useRef, useState } from 'react'
+import {
+  Check,
+  ChevronDown,
+  Coins,
+  Copy,
+  LogOut,
+  MessageCircle,
+  Plus,
+} from 'lucide-react'
+import type { GroupMembership } from '../hooks/usePirraSession'
+import {
+  buildWhatsAppShareMessage,
+  copyTextToClipboard,
+  getGroupInviteUrl,
+  shareOnWhatsApp,
+} from '../lib/shareUtils'
+
+interface HeaderProps {
+  activeMembership: GroupMembership
+  memberships: GroupMembership[]
+  onSelectGroup: (groupId: string) => void
+  onOpenGroupModal: () => void
+  onSignOut: () => Promise<void>
+}
+
+export function Header({
+  activeMembership,
+  memberships,
+  onSelectGroup,
+  onOpenGroupModal,
+  onSignOut,
+}: HeaderProps) {
+  const [copied, setCopied] = useState(false)
+  const [menuOpen, setMenuOpen] = useState(false)
+  const menuRef = useRef<HTMLDivElement>(null)
+  const copyTimeoutRef = useRef<number | null>(null)
+
+  const { group, member } = activeMembership
+
+  useEffect(() => {
+    if (!menuOpen) return
+    const handleOutsideClick = (event: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
+        setMenuOpen(false)
+      }
+    }
+    document.addEventListener('mousedown', handleOutsideClick)
+    return () => document.removeEventListener('mousedown', handleOutsideClick)
+  }, [menuOpen])
+
+  useEffect(() => {
+    return () => {
+      if (copyTimeoutRef.current !== null) {
+        window.clearTimeout(copyTimeoutRef.current)
+      }
+    }
+  }, [])
+
+  const showCopiedFeedback = () => {
+    setCopied(true)
+    if (copyTimeoutRef.current !== null) {
+      window.clearTimeout(copyTimeoutRef.current)
+    }
+    copyTimeoutRef.current = window.setTimeout(() => {
+      setCopied(false)
+    }, 2000)
+  }
+
+  const handleCopyInvite = async () => {
+    const inviteUrl = getGroupInviteUrl(group.invite_code)
+    await copyTextToClipboard(inviteUrl)
+    showCopiedFeedback()
+  }
+
+  const handleWhatsAppInvite = async () => {
+    const message = buildWhatsAppShareMessage(group)
+    const result = await shareOnWhatsApp(message)
+    if (result === 'copied') {
+      showCopiedFeedback()
+    }
+  }
+
+  return (
+    <header className="sticky top-0 z-20 backdrop-blur-xl bg-zinc-950/85 border-b border-zinc-800/80 px-4 py-3 flex items-center justify-between gap-2">
+      {/* Izquierda: Logo + selector de grupo */}
+      <div className="relative min-w-0" ref={menuRef}>
+        <button
+          type="button"
+          onClick={() => setMenuOpen((prev) => !prev)}
+          aria-expanded={menuOpen}
+          className="flex items-center gap-2.5 min-w-0 rounded-xl pr-2 py-0.5 hover:bg-zinc-900/80 transition-colors"
+        >
+          <div className="w-8 h-8 rounded-xl bg-lime-400 text-zinc-950 font-black text-lg flex items-center justify-center shrink-0 shadow-[0_0_20px_rgba(163,230,53,0.35)]">
+            P
+          </div>
+          <div className="min-w-0 text-left">
+            <div className="flex items-center gap-1">
+              <span className="text-sm font-black tracking-tight text-zinc-50 truncate max-w-[130px]">
+                {group.name}
+              </span>
+              <ChevronDown
+                className={`w-3.5 h-3.5 text-zinc-400 shrink-0 transition-transform ${
+                  menuOpen ? 'rotate-180' : ''
+                }`}
+              />
+            </div>
+            <p className="text-[11px] text-zinc-500 truncate leading-none mt-0.5">
+              @{member.nickname}
+            </p>
+          </div>
+        </button>
+
+        {menuOpen && (
+          <div className="absolute left-0 mt-2 w-64 rounded-2xl bg-zinc-900 border border-zinc-800 shadow-2xl shadow-black/70 p-2 space-y-1 z-40">
+            <p className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-zinc-500">
+              Tus grupos ({memberships.length})
+            </p>
+
+            <div className="max-h-56 overflow-y-auto space-y-0.5">
+              {memberships.map((m) => {
+                const isActive = m.group.id === group.id
+                return (
+                  <button
+                    key={m.group.id}
+                    type="button"
+                    onClick={() => {
+                      onSelectGroup(m.group.id)
+                      setMenuOpen(false)
+                    }}
+                    className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl text-left transition-colors ${
+                      isActive
+                        ? 'bg-lime-400/15 text-lime-300'
+                        : 'text-zinc-200 hover:bg-zinc-800/80'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold truncate">
+                        {m.group.name}
+                      </p>
+                      <p className="text-[11px] text-zinc-500 truncate">
+                        @{m.member.nickname} ·{' '}
+                        {m.member.balance.toLocaleString('es-ES')} monedas
+                      </p>
+                    </div>
+                    {isActive && (
+                      <Check className="w-4 h-4 text-lime-400 shrink-0" />
+                    )}
+                  </button>
+                )
+              })}
+            </div>
+
+            <div className="border-t border-zinc-800 pt-1 mt-1 space-y-0.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false)
+                  onOpenGroupModal()
+                }}
+                className="w-full flex items-center gap-2 px-2.5 py-2 rounded-xl text-xs font-semibold text-zinc-200 hover:bg-zinc-800/80 transition-colors"
+              >
+                <Plus className="w-3.5 h-3.5 text-lime-400" />
+                <span>Crear o unirse a grupo</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false)
+                  void onSignOut()
+                }}
+                className="w-full flex items-center gap-2 px-2.5 py-2 rounded-xl text-xs font-semibold text-rose-400 hover:bg-rose-500/10 transition-colors"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>Cerrar sesión</span>
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Derecha: Compartir en WhatsApp + copiar invitación + saldo */}
+      <div className="flex items-center gap-1.5 shrink-0">
+        <button
+          type="button"
+          onClick={() => void handleWhatsAppInvite()}
+          title={`Compartir invitación de ${group.name} en WhatsApp`}
+          className="inline-flex items-center gap-1.5 rounded-full border border-[#25D366]/40 bg-[#25D366]/15 hover:bg-[#25D366]/25 px-2.5 py-1 text-xs font-semibold text-[#25D366] transition-all"
+        >
+          <MessageCircle className="w-3.5 h-3.5" />
+          <span>Invitar</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => void handleCopyInvite()}
+          aria-label="Copiar enlace de invitación"
+          title={`Copiar enlace de invitación (${group.invite_code})`}
+          className={`inline-flex items-center justify-center rounded-full border p-1.5 text-xs font-semibold transition-all ${
+            copied
+              ? 'bg-lime-400/15 border-lime-400/50 text-lime-300'
+              : 'bg-zinc-900 hover:bg-zinc-800 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+          }`}
+        >
+          {copied ? (
+            <Check className="w-3.5 h-3.5 text-lime-400" />
+          ) : (
+            <Copy className="w-3.5 h-3.5" />
+          )}
+        </button>
+
+        <div
+          title="Tu saldo actual"
+          className="flex items-center gap-1.5 rounded-full bg-zinc-900 border border-zinc-800 px-3 py-1 text-xs font-bold"
+        >
+          <Coins className="w-3.5 h-3.5 text-lime-400" />
+          <span className="text-lime-400">
+            {member.balance.toLocaleString('es-ES')}
+          </span>
+        </div>
+      </div>
+    </header>
+  )
+}
+````
+
+## File: src/hooks/usePirraSession.ts
+````typescript
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { Session, User } from '@supabase/supabase-js'
+import { supabase } from '../lib/supabase'
+import type { Group, GroupMember } from '../types/database'
+
+const ACTIVE_GROUP_STORAGE_KEY = 'pirra_active_group_id'
+export const PENDING_JOIN_CODE_STORAGE_KEY = 'pirra_pending_join_code'
+
+export interface GroupMembership {
+  member: GroupMember
+  group: Group
+}
+
+interface RawMembershipRow extends GroupMember {
+  groups: Group | null
+}
+
+function readJoinCodeFromUrl(): string | null {
+  if (typeof window === 'undefined') return null
+  const params = new URLSearchParams(window.location.search)
+  const raw = params.get('join')
+  if (!raw) return null
+  const normalized = raw.trim().toUpperCase()
+  return normalized.length > 0 ? normalized : null
+}
+
+function readJoinCodeFromStorage(): string | null {
+  try {
+    const raw = sessionStorage.getItem(PENDING_JOIN_CODE_STORAGE_KEY)
+    if (!raw) return null
+    const normalized = raw.trim().toUpperCase()
+    return normalized.length > 0 ? normalized : null
+  } catch {
+    return null
+  }
+}
+
+function readPendingJoinCode(): string | null {
+  return readJoinCodeFromUrl() ?? readJoinCodeFromStorage()
+}
+
+function clearJoinCodeFromUrl(): void {
+  if (typeof window === 'undefined') return
+  const url = new URL(window.location.href)
+  if (!url.searchParams.has('join')) return
+  url.searchParams.delete('join')
+  const next = `${url.pathname}${url.search}${url.hash}`
+  window.history.replaceState({}, '', next)
+}
+
+function clearPendingJoinCode(): void {
+  clearJoinCodeFromUrl()
+  try {
+    sessionStorage.removeItem(PENDING_JOIN_CODE_STORAGE_KEY)
+  } catch {
+    // Ignore storage errors (e.g. private browsing)
+  }
+}
+
+function readStoredActiveGroupId(): string | null {
+  try {
+    return localStorage.getItem(ACTIVE_GROUP_STORAGE_KEY)
+  } catch {
+    return null
+  }
+}
+
+function writeStoredActiveGroupId(groupId: string | null): void {
+  try {
+    if (groupId) {
+      localStorage.setItem(ACTIVE_GROUP_STORAGE_KEY, groupId)
+    } else {
+      localStorage.removeItem(ACTIVE_GROUP_STORAGE_KEY)
+    }
+  } catch {
+    // Ignore storage errors (e.g. private browsing)
+  }
+}
+
+export function usePirraSession() {
+  const [session, setSession] = useState<Session | null>(null)
+  const [authLoading, setAuthLoading] = useState(true)
+  const [groupsLoading, setGroupsLoading] = useState(false)
+  const [memberships, setMemberships] = useState<GroupMembership[]>([])
+  const [activeGroupId, setActiveGroupId] = useState<string | null>(() =>
+    readStoredActiveGroupId()
+  )
+  const [pendingJoinCode, setPendingJoinCode] = useState<string | null>(() =>
+    readPendingJoinCode()
+  )
+
+  const checkedWeekForGroupRef = useRef<string | null>(null)
+
+  const user: User | null = session?.user ?? null
+
+  const fetchMemberships = useCallback(async (userId: string) => {
+    setGroupsLoading(true)
+    try {
+      const { data, error } = await supabase
+        .from('group_members')
+        .select('*, groups(*)')
+        .eq('user_id', userId)
+
+      if (error) {
+        console.error('Error cargando grupos:', error.message)
+        return []
+      }
+
+      const rows = (data ?? []) as RawMembershipRow[]
+      const valid: GroupMembership[] = rows
+        .filter((row): row is RawMembershipRow & { groups: Group } => Boolean(row.groups))
+        .map((row) => ({
+          member: {
+            id: row.id,
+            group_id: row.group_id,
+            user_id: row.user_id,
+            nickname: row.nickname,
+            balance: row.balance,
+            last_rescue_at: row.last_rescue_at,
+          },
+          group: row.groups,
+        }))
+
+      setMemberships(valid)
+
+      const currentJoinCode = readPendingJoinCode()
+      const invitedMatch = currentJoinCode
+        ? valid.find((m) => m.group.invite_code.toUpperCase() === currentJoinCode)
+        : undefined
+
+      if (invitedMatch) {
+        writeStoredActiveGroupId(invitedMatch.group.id)
+        setActiveGroupId(invitedMatch.group.id)
+        setPendingJoinCode(null)
+        clearPendingJoinCode()
+      } else {
+        setActiveGroupId((prevId) => {
+          const storedId = prevId ?? readStoredActiveGroupId()
+          const stillMember = storedId && valid.some((m) => m.group.id === storedId)
+          const nextId = stillMember ? storedId : (valid[0]?.group.id ?? null)
+          writeStoredActiveGroupId(nextId)
+          return nextId
+        })
+      }
+
+      return valid
+    } finally {
+      setGroupsLoading(false)
+    }
+  }, [])
+
+  // Bootstrap auth session and subscribe to auth changes
+  useEffect(() => {
+    let mounted = true
+
+    supabase.auth.getSession().then(({ data }) => {
+      if (!mounted) return
+      setSession(data.session)
+      setAuthLoading(false)
+      if (data.session?.user) {
+        void fetchMemberships(data.session.user.id)
+      }
+    })
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+      if (!mounted) return
+      setSession(nextSession)
+      setAuthLoading(false)
+
+      if (nextSession?.user) {
+        void fetchMemberships(nextSession.user.id)
+      } else {
+        setMemberships([])
+        setActiveGroupId(null)
+        checkedWeekForGroupRef.current = null
+      }
+    })
+
+    return () => {
+      mounted = false
+      subscription.unsubscribe()
+    }
+  }, [fetchMemberships])
+
+  // Silently check and reset weekly season when active group loads
+  useEffect(() => {
+    if (!activeGroupId || !user) return
+    if (checkedWeekForGroupRef.current === activeGroupId) return
+    checkedWeekForGroupRef.current = activeGroupId
+
+    let cancelled = false
+    supabase
+      .rpc('check_and_reset_week', { p_group_id: activeGroupId })
+      .then(({ data: didReset, error }) => {
+        if (cancelled) return
+        if (error) {
+          console.warn('No se pudo comprobar el reinicio semanal:', error.message)
+          return
+        }
+        if (didReset) {
+          void fetchMemberships(user.id)
+        }
+      })
+
+    return () => {
+      cancelled = true
+    }
+  }, [activeGroupId, user, fetchMemberships])
+
+  const selectGroup = useCallback((groupId: string) => {
+    checkedWeekForGroupRef.current = null
+    setActiveGroupId(groupId)
+    writeStoredActiveGroupId(groupId)
+  }, [])
+
+  const createGroup = useCallback(
+    async (name: string, nickname: string): Promise<Group> => {
+      if (!user) throw new Error('Debes iniciar sesión primero')
+
+      const { data, error } = await supabase.rpc('create_group_with_member', {
+        p_name: name.trim(),
+        p_nickname: nickname.trim(),
+      })
+
+      if (error) throw new Error(error.message)
+
+      const createdGroup = data as Group
+      writeStoredActiveGroupId(createdGroup.id)
+      setActiveGroupId(createdGroup.id)
+      checkedWeekForGroupRef.current = null
+      await fetchMemberships(user.id)
+      return createdGroup
+    },
+    [user, fetchMemberships]
+  )
+
+  const joinGroup = useCallback(
+    async (inviteCode: string, nickname: string): Promise<Group> => {
+      if (!user) throw new Error('Debes iniciar sesión primero')
+
+      const { data, error } = await supabase.rpc('join_group_by_code', {
+        p_invite_code: inviteCode.trim().toUpperCase(),
+        p_nickname: nickname.trim(),
+      })
+
+      if (error) throw new Error(error.message)
+
+      const joinedGroup = data as Group
+      writeStoredActiveGroupId(joinedGroup.id)
+      setActiveGroupId(joinedGroup.id)
+      checkedWeekForGroupRef.current = null
+      setPendingJoinCode(null)
+      clearPendingJoinCode()
+      await fetchMemberships(user.id)
+      return joinedGroup
+    },
+    [user, fetchMemberships]
+  )
+
+  const dismissPendingJoin = useCallback(() => {
+    setPendingJoinCode(null)
+    clearPendingJoinCode()
+  }, [])
+
+  const signOut = useCallback(async () => {
+    await supabase.auth.signOut()
+    writeStoredActiveGroupId(null)
+    setActiveGroupId(null)
+    setMemberships([])
+    checkedWeekForGroupRef.current = null
+  }, [])
+
+  const refreshMemberships = useCallback(async () => {
+    if (!user) return
+    await fetchMemberships(user.id)
+  }, [user, fetchMemberships])
+
+  const activeMembership = useMemo(
+    () => memberships.find((m) => m.group.id === activeGroupId) ?? memberships[0] ?? null,
+    [memberships, activeGroupId]
+  )
+
+  return {
+    session,
+    user,
+    authLoading,
+    groupsLoading,
+    memberships,
+    activeMembership,
+    pendingJoinCode,
+    selectGroup,
+    createGroup,
+    joinGroup,
+    dismissPendingJoin,
+    signOut,
+    refreshMemberships,
+  }
+}
+````
+
+## File: src/lib/betUtils.ts
+````typescript
+import type { Bet, BetOption, Wager } from '../types/database'
+
+export interface CountdownInfo {
+  expired: boolean
+  isUrgent: boolean
+  label: string
+}
+
+function pad2(n: number): string {
+  return String(Math.max(0, Math.floor(n))).padStart(2, '0')
+}
+
+export function formatCountdown(closesAt: string, nowMs: number): CountdownInfo {
+  const targetMs = new Date(closesAt).getTime()
+  const diffMs = targetMs - nowMs
+
+  if (!Number.isFinite(targetMs) || diffMs <= 0) {
+    return {
+      expired: true,
+      isUrgent: false,
+      label: 'Cerrada',
+    }
+  }
+
+  const totalSeconds = Math.floor(diffMs / 1000)
+  const days = Math.floor(totalSeconds / 86400)
+  const hours = Math.floor((totalSeconds % 86400) / 3600)
+  const minutes = Math.floor((totalSeconds % 3600) / 60)
+  const seconds = totalSeconds % 60
+
+  const timePart = `${pad2(hours)}:${pad2(minutes)}:${pad2(seconds)}`
+  const label = days > 0 ? `${days}d ${timePart}` : timePart
+
+  return {
+    expired: false,
+    isUrgent: diffMs < 30 * 60 * 1000,
+    label,
+  }
+}
+
+export function formatMultiplier(multiplier: number | null): string {
+  if (multiplier === null || !Number.isFinite(multiplier)) return '—'
+  return `x${multiplier.toFixed(2)}`
+}
+
+export function formatRelativeDate(isoDate: string): string {
+  const date = new Date(isoDate)
+  if (!Number.isFinite(date.getTime())) return ''
+  const diffSec = Math.max(0, Math.floor((Date.now() - date.getTime()) / 1000))
+  if (diffSec < 60) return 'ahora'
+  const diffMin = Math.floor(diffSec / 60)
+  if (diffMin < 60) return `hace ${diffMin}m`
+  const diffHours = Math.floor(diffMin / 60)
+  if (diffHours < 24) return `hace ${diffHours}h`
+  const diffDays = Math.floor(diffHours / 24)
+  if (diffDays < 7) return `hace ${diffDays}d`
+  return date.toLocaleDateString('es-ES', { day: 'numeric', month: 'short' })
+}
+
+export type ResolutionOutcome =
+  | { status: 'did_not_participate' }
+  | { status: 'refunded'; staked: number; payout: number; net: 0 }
+  | { status: 'won'; staked: number; payout: number; net: number }
+  | { status: 'lost'; staked: number; payout: 0; net: number }
+
+export interface BetStats {
+  poolA: number
+  poolB: number
+  countA: number
+  countB: number
+  totalWagered: number
+  bonusPot: number
+  totalPot: number
+  percentA: number
+  percentB: number
+  multiplierA: number | null
+  multiplierB: number | null
+  myWager: Wager | null
+  estimatedMyPayout: number | null
+  resolution: ResolutionOutcome | null
+}
+
+export function computeBetStats(
+  bet: Bet,
+  wagers: Wager[],
+  currentUserId: string
+): BetStats {
+  let poolA = 0
+  let poolB = 0
+  let countA = 0
+  let countB = 0
+  let myWager: Wager | null = null
+
+  for (const w of wagers) {
+    if (w.chosen_option === 'A') {
+      poolA += w.amount
+      countA += 1
+    } else {
+      poolB += w.amount
+      countB += 1
+    }
+    if (w.user_id === currentUserId) {
+      myWager = w
+    }
+  }
+
+  const totalWagered = poolA + poolB
+  const bonusPot = bet.bonus_pot ?? 0
+  const totalPot = totalWagered + bonusPot
+
+  const percentA = totalWagered > 0 ? Math.round((poolA / totalWagered) * 100) : 0
+  const percentB = totalWagered > 0 ? 100 - percentA : 0
+
+  const multiplierA = poolA > 0 ? totalPot / poolA : null
+  const multiplierB = poolB > 0 ? totalPot / poolB : null
+
+  let estimatedMyPayout: number | null = null
+  if (myWager) {
+    const myPool = myWager.chosen_option === 'A' ? poolA : poolB
+    if (myPool > 0) {
+      estimatedMyPayout = Math.floor((myWager.amount * totalPot) / myPool)
+    }
+  }
+
+  let resolution: ResolutionOutcome | null = null
+  if (bet.status === 'resolved' && bet.winner_option) {
+    if (!myWager) {
+      resolution = { status: 'did_not_participate' }
+    } else {
+      const winningPool = bet.winner_option === 'A' ? poolA : poolB
+      if (winningPool === 0) {
+        resolution = {
+          status: 'refunded',
+          staked: myWager.amount,
+          payout: myWager.amount,
+          net: 0,
+        }
+      } else if (myWager.chosen_option === bet.winner_option) {
+        const payout = Math.floor((myWager.amount * totalPot) / winningPool)
+        resolution = {
+          status: 'won',
+          staked: myWager.amount,
+          payout,
+          net: payout - myWager.amount,
+        }
+      } else {
+        resolution = {
+          status: 'lost',
+          staked: myWager.amount,
+          payout: 0,
+          net: -myWager.amount,
+        }
+      }
+    }
+  }
+
+  return {
+    poolA,
+    poolB,
+    countA,
+    countB,
+    totalWagered,
+    bonusPot,
+    totalPot,
+    percentA,
+    percentB,
+    multiplierA,
+    multiplierB,
+    myWager,
+    estimatedMyPayout,
+    resolution,
+  }
+}
+
+export function getOptionLabel(bet: Bet, option: BetOption): string {
+  return option === 'A' ? bet.option_a : bet.option_b
+}
+
+export interface WeeklyCloseCalculation {
+  closesAt: Date
+  sundayLimit: Date
+  wasClamped: boolean
+  isWeekClosed: boolean
+}
+
+/**
+ * Devuelve el domingo actual de la semana (lunes-domingo) a las 23:59.
+ */
+export function getCurrentWeekSundayLimit(nowMs: number = Date.now()): Date {
+  const limit = new Date(nowMs)
+  const daysUntilSunday = (7 - limit.getDay()) % 7
+  limit.setDate(limit.getDate() + daysUntilSunday)
+  limit.setHours(23, 59, 59, 0)
+  return limit
+}
+
+/**
+ * Calcula la fecha de cierre para una duración en horas, ajustándola
+ * automáticamente al domingo actual a las 23:59 si se supera el límite semanal.
+ */
+export function computeClosesAtForDuration(
+  durationHours: number,
+  nowMs: number = Date.now()
+): WeeklyCloseCalculation {
+  const sundayLimit = getCurrentWeekSundayLimit(nowMs)
+  const rawClosesAt = new Date(nowMs + durationHours * 60 * 60 * 1000)
+  const wasClamped = rawClosesAt.getTime() > sundayLimit.getTime()
+  const closesAt = wasClamped ? sundayLimit : rawClosesAt
+  const isWeekClosed = closesAt.getTime() <= nowMs
+
+  return {
+    closesAt,
+    sundayLimit,
+    wasClamped,
+    isWeekClosed,
+  }
+}
+
+export function formatClosesAtLabel(
+  closesAt: Date,
+  nowMs: number = Date.now()
+): string {
+  const now = new Date(nowMs)
+  const timeStr = closesAt.toLocaleTimeString('es-ES', {
+    hour: '2-digit',
+    minute: '2-digit',
+  })
+
+  const startOfToday = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate()
+  ).getTime()
+  const startOfTarget = new Date(
+    closesAt.getFullYear(),
+    closesAt.getMonth(),
+    closesAt.getDate()
+  ).getTime()
+  const diffDays = Math.round((startOfTarget - startOfToday) / 86400000)
+
+  if (diffDays === 0) {
+    return `hoy a las ${timeStr}`
+  }
+  if (diffDays === 1) {
+    return `mañana a las ${timeStr}`
+  }
+
+  const weekday = closesAt.toLocaleDateString('es-ES', { weekday: 'long' })
+  return `${weekday} a las ${timeStr}`
+}
+````
+
+## File: src/lib/supabase.ts
+````typescript
+import { createClient } from '@supabase/supabase-js'
+import type { Database } from '../types/database'
+
+const supabaseUrl = import.meta.env.VITE_SUPABASE_URL
+const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY
+
+export const isSupabaseConfigured = Boolean(supabaseUrl && supabaseAnonKey)
+
+if (!isSupabaseConfigured) {
+  console.warn(
+    'Pirra: VITE_SUPABASE_URL o VITE_SUPABASE_ANON_KEY no están configuradas en .env'
+  )
+}
+
+export const supabase = createClient<Database>(
+  supabaseUrl || 'https://placeholder.supabase.co',
+  supabaseAnonKey || 'placeholder-anon-key'
+)
+````
+
+## File: .env.example
+````
+VITE_SUPABASE_URL=https://tu-proyecto.supabase.co
+VITE_SUPABASE_ANON_KEY=tu-anon-key-aqui
+VITE_VAPID_PUBLIC_KEY=tu-vapid-public-key-aqui
+````
+
+## File: tsconfig.app.json
+````json
+{
+  "compilerOptions": {
+    "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.app.tsbuildinfo",
+    "target": "es2023",
+    "lib": ["ES2023", "DOM"],
+    "module": "esnext",
+    "types": ["vite/client"],
+    "allowArbitraryExtensions": true,
+    "skipLibCheck": true,
+
+    /* Bundler mode */
+    "moduleResolution": "bundler",
+    "allowImportingTsExtensions": true,
+    "verbatimModuleSyntax": true,
+    "moduleDetection": "force",
+    "noEmit": true,
+    "jsx": "react-jsx",
+
+    /* Linting */
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "erasableSyntaxOnly": true,
+    "noFallthroughCasesInSwitch": true
+  },
+  "include": ["src"],
+  "exclude": ["src/sw.ts"]
+}
+````
+
+## File: tsconfig.json
+````json
+{
+  "files": [],
+  "references": [
+    { "path": "./tsconfig.app.json" },
+    { "path": "./tsconfig.sw.json" },
+    { "path": "./tsconfig.node.json" }
+  ]
+}
+````
+
 ## File: vite.config.ts
 ````typescript
 import tailwindcss from '@tailwindcss/vite'
@@ -3651,7 +7109,14 @@ export default defineConfig({
     react(),
     tailwindcss(),
     VitePWA({
+      strategies: 'injectManifest',
+      srcDir: 'src',
+      filename: 'sw.ts',
       registerType: 'autoUpdate',
+      devOptions: {
+        enabled: true,
+        type: 'module',
+      },
       includeAssets: ['favicon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png'],
       manifest: {
         name: 'Pirra',
@@ -3713,28 +7178,45 @@ import {
   formatRelativeDate,
   getOptionLabel,
 } from '../lib/betUtils'
-import type { Bet, BetOption } from '../types/database'
+import {
+  REACTION_EMOJIS,
+  type Bet,
+  type BetOption,
+  type ReactionEmoji,
+} from '../types/database'
+import { ShareCardButton } from './ShareCardButton'
 
 interface BetCardProps {
   item: EnrichedBet
+  groupName: string
   currentUserId: string
   nowMs: number
   isFeaturedDaily?: boolean
   onEmpirrar: (bet: Bet, initialOption?: BetOption) => void
   onResolve: (bet: Bet) => void
   onViewProof: (bet: Bet) => void
+  onToggleReaction: (betId: string, emoji: ReactionEmoji) => void
 }
 
 export function BetCard({
   item,
+  groupName,
   currentUserId,
   nowMs,
   isFeaturedDaily = false,
   onEmpirrar,
   onResolve,
   onViewProof,
+  onToggleReaction,
 }: BetCardProps) {
-  const { bet, creatorNickname, wagers, myWager, participantCount } = item
+  const {
+    bet,
+    creatorNickname,
+    wagers,
+    myWager,
+    participantCount,
+    reactions,
+  } = item
   const [showResolvedWagers, setShowResolvedWagers] = useState(false)
 
   const stats = computeBetStats(bet, wagers, currentUserId)
@@ -3871,17 +7353,92 @@ export function BetCard({
           </div>
         )}
 
-        {/* Botón foto de prueba si existe */}
-        {bet.proof_image_url && (
-          <button
-            type="button"
-            onClick={() => onViewProof(bet)}
-            className="w-full py-2.5 px-3.5 rounded-xl bg-zinc-800/90 hover:bg-zinc-800 border border-zinc-700/80 text-xs font-bold text-zinc-100 flex items-center justify-center gap-2 transition-colors"
-          >
-            <Camera className="w-4 h-4 text-lime-400" />
-            <span>Ver foto de prueba</span>
-          </button>
-        )}
+        {/* Reacciones rápidas */}
+        <div
+          className="grid grid-cols-4 gap-2"
+          role="group"
+          aria-label="Reacciones a la apuesta"
+        >
+          {REACTION_EMOJIS.map((emoji) => {
+            let count = 0
+            let hasReacted = false
+            for (const reaction of reactions) {
+              if (reaction.emoji === emoji) {
+                count += 1
+                if (reaction.user_id === currentUserId) {
+                  hasReacted = true
+                }
+              }
+            }
+
+            return (
+              <button
+                key={emoji}
+                type="button"
+                aria-pressed={hasReacted}
+                aria-label={`Reaccionar con ${emoji} (${count})`}
+                onClick={() => onToggleReaction(bet.id, emoji)}
+                className={`flex items-center justify-center gap-1.5 rounded-xl py-2 px-2 border text-xs font-bold tabular-nums active:scale-95 transition-all ${
+                  hasReacted
+                    ? 'bg-lime-400/15 border-lime-400/50 text-lime-200 shadow-[0_0_12px_rgba(163,230,53,0.16)]'
+                    : 'bg-zinc-950/75 border-zinc-800/90 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
+                }`}
+              >
+                <span className="text-sm leading-none">{emoji}</span>
+                <span
+                  className={
+                    hasReacted
+                      ? 'text-lime-300 font-extrabold'
+                      : count > 0
+                        ? 'text-zinc-200'
+                        : 'text-zinc-500'
+                  }
+                >
+                  {count}
+                </span>
+              </button>
+            )
+          })}
+        </div>
+
+        {/* Acciones resuelta: foto de prueba + compartir Story */}
+        <div
+          className={
+            bet.proof_image_url ? 'grid grid-cols-2 gap-2' : 'block'
+          }
+        >
+          {bet.proof_image_url && (
+            <button
+              type="button"
+              onClick={() => onViewProof(bet)}
+              className="w-full py-2.5 px-3 rounded-xl bg-zinc-800/90 hover:bg-zinc-800 border border-zinc-700/80 text-xs font-bold text-zinc-100 flex items-center justify-center gap-1.5 transition-colors"
+            >
+              <Camera className="w-3.5 h-3.5 text-lime-400 shrink-0" />
+              <span className="truncate">Ver prueba</span>
+            </button>
+          )}
+
+          <ShareCardButton
+            variant="secondary"
+            label="Compartir Story"
+            payload={{
+              kind: 'resolved-bet',
+              groupName,
+              title: bet.title,
+              winnerLabel,
+              winnerOption,
+              totalPot: stats.totalPot,
+              participantCount: wagers.length,
+              winnerPercent: winnerOption
+                ? winnerOption === 'A'
+                  ? stats.percentA
+                  : stats.percentB
+                : undefined,
+              isDaily: bet.is_daily,
+              creatorNickname,
+            }}
+          />
+        </div>
 
         {/* Footer resuelta + desplegable de participantes */}
         <div className="pt-2 border-t border-zinc-800/70 space-y-2">
@@ -4349,16 +7906,18 @@ import {
 } from 'lucide-react'
 import { type EnrichedBet, useNow } from '../hooks/useGroupBets'
 import { getOptionLabel } from '../lib/betUtils'
-import type { Bet, BetOption, Wager } from '../types/database'
+import type { Bet, BetOption, ReactionEmoji, Wager } from '../types/database'
 import { BetCard } from './BetCard'
 import { EmpirrarModal } from './EmpirrarModal'
 import { ProofImageModal } from './ProofImageModal'
+import { PushPromptBanner } from './PushPromptBanner'
 import { ResolveBetModal } from './ResolveBetModal'
 
 type FeedSubTab = 'activas' | 'resueltas'
 
 interface BetsFeedProps {
   bets: EnrichedBet[]
+  groupName: string
   loading: boolean
   refreshing: boolean
   error: string | null
@@ -4375,12 +7934,14 @@ interface BetsFeedProps {
     winnerOption: BetOption,
     proofFile?: File | null
   ) => Promise<Bet>
+  onToggleReaction: (betId: string, emoji: ReactionEmoji) => Promise<void>
   onBalanceChanged: () => Promise<void>
   onGoToCreate?: () => void
 }
 
 export function BetsFeed({
   bets,
+  groupName,
   loading,
   refreshing,
   error,
@@ -4389,6 +7950,7 @@ export function BetsFeed({
   onRefetch,
   onPlaceWager,
   onResolveBet,
+  onToggleReaction,
   onBalanceChanged,
   onGoToCreate,
 }: BetsFeedProps) {
@@ -4492,16 +8054,23 @@ export function BetsFeed({
 
   return (
     <section className="space-y-4">
+      {/* Banner discreto para activar avisos Web Push */}
+      <PushPromptBanner userId={userId} />
+
       {/* 1. Apuesta Diaria destacada arriba de todo */}
       {featuredDailyBet && (
         <BetCard
           item={featuredDailyBet}
+          groupName={groupName}
           currentUserId={userId}
           nowMs={nowMs}
           isFeaturedDaily
           onEmpirrar={handleOpenEmpirrar}
           onResolve={setResolveTargetBet}
           onViewProof={setProofBet}
+          onToggleReaction={(betId, emoji) => {
+            void onToggleReaction(betId, emoji)
+          }}
         />
       )}
 
@@ -4615,11 +8184,15 @@ export function BetsFeed({
             <BetCard
               key={item.bet.id}
               item={item}
+              groupName={groupName}
               currentUserId={userId}
               nowMs={nowMs}
               onEmpirrar={handleOpenEmpirrar}
               onResolve={setResolveTargetBet}
               onViewProof={setProofBet}
+              onToggleReaction={(betId, emoji) => {
+                void onToggleReaction(betId, emoji)
+              }}
             />
           ))}
         </div>
@@ -4665,10 +8238,17 @@ export function BetsFeed({
 
 ## File: src/hooks/useGroupBets.ts
 ````typescript
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { compressProofImage } from '../lib/imageUtils'
-import { supabase } from '../lib/supabase'
-import type { Bet, BetOption, GroupMember, Wager } from '../types/database'
+import { isSupabaseConfigured, supabase } from '../lib/supabase'
+import type {
+  Bet,
+  BetOption,
+  BetReaction,
+  GroupMember,
+  ReactionEmoji,
+  Wager,
+} from '../types/database'
 
 export interface CreateBetInput {
   title: string
@@ -4688,6 +8268,30 @@ export interface EnrichedBet {
   wagers: WagerWithMember[]
   myWager: WagerWithMember | null
   participantCount: number
+  reactions: BetReaction[]
+}
+
+interface SendPushPayload {
+  group_id: string
+  exclude_user_id: string | null
+  title: string
+  body: string
+  url: string
+}
+
+function notifyGroupPush(payload: SendPushPayload): void {
+  if (!isSupabaseConfigured) return
+
+  void supabase.functions
+    .invoke('send-push', { body: payload })
+    .then(({ error }) => {
+      if (error) {
+        console.warn('No se pudo enviar la notificación push:', error.message)
+      }
+    })
+    .catch((err: unknown) => {
+      console.warn('Error al invocar send-push:', err)
+    })
 }
 
 export function useNow(intervalMs = 1000): number {
@@ -4742,21 +8346,34 @@ async function queryGroupBets(
   }
 
   const betIds = rawBets.map((b) => b.id)
+  const resolvedBetIds = rawBets
+    .filter((b) => b.status === 'resolved')
+    .map((b) => b.id)
   const wagersByBetId = new Map<string, WagerWithMember[]>()
+  const reactionsByBetId = new Map<string, BetReaction[]>()
 
   if (betIds.length > 0) {
-    const { data: rawWagers, error: wagersError } = await supabase
-      .from('wagers')
-      .select('*')
-      .in('bet_id', betIds)
-      .order('amount', { ascending: false })
-      .order('created_at', { ascending: true })
+    const [wagersResult, reactionsResult] = await Promise.all([
+      supabase
+        .from('wagers')
+        .select('*')
+        .in('bet_id', betIds)
+        .order('amount', { ascending: false })
+        .order('created_at', { ascending: true }),
+      resolvedBetIds.length > 0
+        ? supabase
+            .from('bet_reactions')
+            .select('*')
+            .in('bet_id', resolvedBetIds)
+            .order('created_at', { ascending: true })
+        : Promise.resolve({ data: [] as BetReaction[], error: null }),
+    ])
 
-    if (wagersError) {
-      throw new Error(wagersError.message)
+    if (wagersResult.error) {
+      throw new Error(wagersResult.error.message)
     }
 
-    for (const w of (rawWagers ?? []) as Wager[]) {
+    for (const w of (wagersResult.data ?? []) as Wager[]) {
       const enrichedWager: WagerWithMember = {
         ...w,
         nickname: memberByUserId.get(w.user_id)?.nickname ?? 'Colega',
@@ -4766,6 +8383,17 @@ async function queryGroupBets(
         list.push(enrichedWager)
       } else {
         wagersByBetId.set(w.bet_id, [enrichedWager])
+      }
+    }
+
+    if (!reactionsResult.error && Array.isArray(reactionsResult.data)) {
+      for (const r of reactionsResult.data as BetReaction[]) {
+        const list = reactionsByBetId.get(r.bet_id)
+        if (list) {
+          list.push(r)
+        } else {
+          reactionsByBetId.set(r.bet_id, [r])
+        }
       }
     }
   }
@@ -4782,15 +8410,24 @@ async function queryGroupBets(
       wagers: betWagers,
       myWager,
       participantCount,
+      reactions: reactionsByBetId.get(bet.id) ?? [],
     }
   })
 }
+
+let realtimeChannelSeq = 0
 
 export function useGroupBets(groupId: string | null, userId: string | null) {
   const [bets, setBets] = useState<EnrichedBet[]>([])
   const [loadedKey, setLoadedKey] = useState<string | null>(null)
   const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState<string | null>(null)
+
+  const betsRef = useRef<EnrichedBet[]>(bets)
+  useEffect(() => {
+    betsRef.current = bets
+  }, [bets])
+  const pendingReactionKeysRef = useRef<Set<string>>(new Set())
 
   const currentKey = groupId && userId ? `${groupId}:${userId}` : null
   const loading = Boolean(currentKey && loadedKey !== currentKey)
@@ -4799,24 +8436,83 @@ export function useGroupBets(groupId: string | null, userId: string | null) {
     if (!groupId || !userId || !currentKey) return
 
     let cancelled = false
+    let latestRequestId = 0
+    let refreshTimer: number | null = null
 
-    queryGroupBets(groupId, userId)
-      .then((data) => {
-        if (cancelled) return
-        setBets(data)
-        setError(null)
-        setLoadedKey(currentKey)
-      })
-      .catch((err: unknown) => {
-        if (cancelled) return
-        setError(
-          err instanceof Error ? err.message : 'No se pudieron cargar las apuestas'
-        )
-        setLoadedKey(currentKey)
-      })
+    const fetchBets = (silent: boolean) => {
+      const requestId = ++latestRequestId
+
+      queryGroupBets(groupId, userId)
+        .then((data) => {
+          if (cancelled || requestId !== latestRequestId) return
+          setBets(data)
+          setError(null)
+          setLoadedKey(currentKey)
+        })
+        .catch((err: unknown) => {
+          if (cancelled || requestId !== latestRequestId) return
+          if (!silent) {
+            setError(
+              err instanceof Error
+                ? err.message
+                : 'No se pudieron cargar las apuestas'
+            )
+            setLoadedKey(currentKey)
+          }
+        })
+    }
+
+    const scheduleRealtimeRefresh = () => {
+      if (cancelled) return
+      if (refreshTimer !== null) {
+        window.clearTimeout(refreshTimer)
+      }
+      refreshTimer = window.setTimeout(() => {
+        refreshTimer = null
+        fetchBets(true)
+      }, 150)
+    }
+
+    fetchBets(false)
+
+    const channel = supabase
+      .channel(`group-bets:${groupId}:${++realtimeChannelSeq}`)
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'bets',
+          filter: `group_id=eq.${groupId}`,
+        },
+        scheduleRealtimeRefresh
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'wagers',
+        },
+        scheduleRealtimeRefresh
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'bet_reactions',
+        },
+        scheduleRealtimeRefresh
+      )
+      .subscribe()
 
     return () => {
       cancelled = true
+      if (refreshTimer !== null) {
+        window.clearTimeout(refreshTimer)
+      }
+      void supabase.removeChannel(channel)
     }
   }, [groupId, userId, currentKey])
 
@@ -4874,10 +8570,22 @@ export function useGroupBets(groupId: string | null, userId: string | null) {
         throw new Error(rpcError.message)
       }
 
+      const createdBet = data as Bet
+
+      notifyGroupPush({
+        group_id: createdBet.group_id,
+        exclude_user_id: userId ?? createdBet.creator_id,
+        title: createdBet.is_daily
+          ? '🔥 ¡Nueva Apuesta del Día!'
+          : '🎲 ¡Nueva apuesta en tu grupo!',
+        body: `${createdBet.title} (${createdBet.option_a} vs ${createdBet.option_b})`,
+        url: '/',
+      })
+
       await refetch()
-      return data as Bet
+      return createdBet
     },
-    [groupId, refetch]
+    [groupId, userId, refetch]
   )
 
   const resolveBet = useCallback(
@@ -4932,10 +8640,163 @@ export function useGroupBets(groupId: string | null, userId: string | null) {
         throw new Error(rpcError.message)
       }
 
+      const resolvedBet = data as Bet
+      const winningLabel =
+        winnerOption === 'A' ? resolvedBet.option_a : resolvedBet.option_b
+
+      notifyGroupPush({
+        group_id: resolvedBet.group_id,
+        exclude_user_id: userId,
+        title: '⚖️ ¡Apuesta resuelta!',
+        body: `${resolvedBet.title} — Ganó: ${winningLabel}`,
+        url: '/',
+      })
+
       await refetch()
-      return data as Bet
+      return resolvedBet
     },
-    [groupId, refetch]
+    [groupId, userId, refetch]
+  )
+
+  const toggleReaction = useCallback(
+    async (betId: string, emoji: ReactionEmoji): Promise<void> => {
+      if (!userId) return
+
+      const pendingKey = `${betId}:${emoji}`
+      if (pendingReactionKeysRef.current.has(pendingKey)) return
+
+      const targetBet = betsRef.current.find((item) => item.bet.id === betId)
+      if (!targetBet) return
+
+      const existing =
+        targetBet.reactions.find(
+          (r) => r.user_id === userId && r.emoji === emoji
+        ) ?? null
+
+      pendingReactionKeysRef.current.add(pendingKey)
+
+      if (existing) {
+        // Optimistic delete
+        setBets((prev) =>
+          prev.map((item) =>
+            item.bet.id !== betId
+              ? item
+              : {
+                  ...item,
+                  reactions: item.reactions.filter(
+                    (r) => !(r.user_id === userId && r.emoji === emoji)
+                  ),
+                }
+          )
+        )
+
+        try {
+          const { error: deleteError } = await supabase
+            .from('bet_reactions')
+            .delete()
+            .eq('bet_id', betId)
+            .eq('user_id', userId)
+            .eq('emoji', emoji)
+
+          if (deleteError) {
+            throw deleteError
+          }
+        } catch {
+          // Revert optimistic delete
+          setBets((prev) =>
+            prev.map((item) => {
+              if (item.bet.id !== betId) return item
+              const alreadyPresent = item.reactions.some(
+                (r) => r.user_id === userId && r.emoji === emoji
+              )
+              if (alreadyPresent) return item
+              return {
+                ...item,
+                reactions: [...item.reactions, existing],
+              }
+            })
+          )
+        } finally {
+          pendingReactionKeysRef.current.delete(pendingKey)
+        }
+      } else {
+        // Optimistic insert
+        const optimisticId = `optimistic-${betId}-${emoji}-${Date.now()}`
+        const optimisticReaction: BetReaction = {
+          id: optimisticId,
+          bet_id: betId,
+          user_id: userId,
+          emoji,
+          created_at: new Date().toISOString(),
+        }
+
+        setBets((prev) =>
+          prev.map((item) => {
+            if (item.bet.id !== betId) return item
+            const alreadyPresent = item.reactions.some(
+              (r) => r.user_id === userId && r.emoji === emoji
+            )
+            if (alreadyPresent) return item
+            return {
+              ...item,
+              reactions: [...item.reactions, optimisticReaction],
+            }
+          })
+        )
+
+        try {
+          const { data, error: insertError } = await supabase
+            .from('bet_reactions')
+            .insert({
+              bet_id: betId,
+              user_id: userId,
+              emoji,
+            })
+            .select()
+            .single()
+
+          if (insertError) {
+            if (insertError.code !== '23505') {
+              throw insertError
+            }
+            return
+          }
+
+          if (data) {
+            const inserted = data as BetReaction
+            setBets((prev) =>
+              prev.map((item) =>
+                item.bet.id !== betId
+                  ? item
+                  : {
+                      ...item,
+                      reactions: item.reactions.map((r) =>
+                        r.id === optimisticId ? inserted : r
+                      ),
+                    }
+              )
+            )
+          }
+        } catch {
+          // Revert optimistic insert
+          setBets((prev) =>
+            prev.map((item) =>
+              item.bet.id !== betId
+                ? item
+                : {
+                    ...item,
+                    reactions: item.reactions.filter(
+                      (r) => r.id !== optimisticId
+                    ),
+                  }
+            )
+          )
+        } finally {
+          pendingReactionKeysRef.current.delete(pendingKey)
+        }
+      }
+    },
+    [userId]
   )
 
   const currentBets = useMemo(
@@ -4963,284 +8824,9 @@ export function useGroupBets(groupId: string | null, userId: string | null) {
     placeWager,
     createBet,
     resolveBet,
+    toggleReaction,
   }
 }
-````
-
-## File: src/lib/betUtils.ts
-````typescript
-import type { Bet, BetOption, Wager } from '../types/database'
-
-export interface CountdownInfo {
-  expired: boolean
-  isUrgent: boolean
-  label: string
-}
-
-function pad2(n: number): string {
-  return String(Math.max(0, Math.floor(n))).padStart(2, '0')
-}
-
-export function formatCountdown(closesAt: string, nowMs: number): CountdownInfo {
-  const targetMs = new Date(closesAt).getTime()
-  const diffMs = targetMs - nowMs
-
-  if (!Number.isFinite(targetMs) || diffMs <= 0) {
-    return {
-      expired: true,
-      isUrgent: false,
-      label: 'Cerrada',
-    }
-  }
-
-  const totalSeconds = Math.floor(diffMs / 1000)
-  const days = Math.floor(totalSeconds / 86400)
-  const hours = Math.floor((totalSeconds % 86400) / 3600)
-  const minutes = Math.floor((totalSeconds % 3600) / 60)
-  const seconds = totalSeconds % 60
-
-  const timePart = `${pad2(hours)}:${pad2(minutes)}:${pad2(seconds)}`
-  const label = days > 0 ? `${days}d ${timePart}` : timePart
-
-  return {
-    expired: false,
-    isUrgent: diffMs < 30 * 60 * 1000,
-    label,
-  }
-}
-
-export function formatMultiplier(multiplier: number | null): string {
-  if (multiplier === null || !Number.isFinite(multiplier)) return '—'
-  return `x${multiplier.toFixed(2)}`
-}
-
-export function formatRelativeDate(isoDate: string): string {
-  const date = new Date(isoDate)
-  if (!Number.isFinite(date.getTime())) return ''
-  const diffSec = Math.max(0, Math.floor((Date.now() - date.getTime()) / 1000))
-  if (diffSec < 60) return 'ahora'
-  const diffMin = Math.floor(diffSec / 60)
-  if (diffMin < 60) return `hace ${diffMin}m`
-  const diffHours = Math.floor(diffMin / 60)
-  if (diffHours < 24) return `hace ${diffHours}h`
-  const diffDays = Math.floor(diffHours / 24)
-  if (diffDays < 7) return `hace ${diffDays}d`
-  return date.toLocaleDateString('es-ES', { day: 'numeric', month: 'short' })
-}
-
-export type ResolutionOutcome =
-  | { status: 'did_not_participate' }
-  | { status: 'refunded'; staked: number; payout: number; net: 0 }
-  | { status: 'won'; staked: number; payout: number; net: number }
-  | { status: 'lost'; staked: number; payout: 0; net: number }
-
-export interface BetStats {
-  poolA: number
-  poolB: number
-  countA: number
-  countB: number
-  totalWagered: number
-  bonusPot: number
-  totalPot: number
-  percentA: number
-  percentB: number
-  multiplierA: number | null
-  multiplierB: number | null
-  myWager: Wager | null
-  estimatedMyPayout: number | null
-  resolution: ResolutionOutcome | null
-}
-
-export function computeBetStats(
-  bet: Bet,
-  wagers: Wager[],
-  currentUserId: string
-): BetStats {
-  let poolA = 0
-  let poolB = 0
-  let countA = 0
-  let countB = 0
-  let myWager: Wager | null = null
-
-  for (const w of wagers) {
-    if (w.chosen_option === 'A') {
-      poolA += w.amount
-      countA += 1
-    } else {
-      poolB += w.amount
-      countB += 1
-    }
-    if (w.user_id === currentUserId) {
-      myWager = w
-    }
-  }
-
-  const totalWagered = poolA + poolB
-  const bonusPot = bet.bonus_pot ?? 0
-  const totalPot = totalWagered + bonusPot
-
-  const percentA = totalWagered > 0 ? Math.round((poolA / totalWagered) * 100) : 0
-  const percentB = totalWagered > 0 ? 100 - percentA : 0
-
-  const multiplierA = poolA > 0 ? totalPot / poolA : null
-  const multiplierB = poolB > 0 ? totalPot / poolB : null
-
-  let estimatedMyPayout: number | null = null
-  if (myWager) {
-    const myPool = myWager.chosen_option === 'A' ? poolA : poolB
-    if (myPool > 0) {
-      estimatedMyPayout = Math.floor((myWager.amount * totalPot) / myPool)
-    }
-  }
-
-  let resolution: ResolutionOutcome | null = null
-  if (bet.status === 'resolved' && bet.winner_option) {
-    if (!myWager) {
-      resolution = { status: 'did_not_participate' }
-    } else {
-      const winningPool = bet.winner_option === 'A' ? poolA : poolB
-      if (winningPool === 0) {
-        resolution = {
-          status: 'refunded',
-          staked: myWager.amount,
-          payout: myWager.amount,
-          net: 0,
-        }
-      } else if (myWager.chosen_option === bet.winner_option) {
-        const payout = Math.floor((myWager.amount * totalPot) / winningPool)
-        resolution = {
-          status: 'won',
-          staked: myWager.amount,
-          payout,
-          net: payout - myWager.amount,
-        }
-      } else {
-        resolution = {
-          status: 'lost',
-          staked: myWager.amount,
-          payout: 0,
-          net: -myWager.amount,
-        }
-      }
-    }
-  }
-
-  return {
-    poolA,
-    poolB,
-    countA,
-    countB,
-    totalWagered,
-    bonusPot,
-    totalPot,
-    percentA,
-    percentB,
-    multiplierA,
-    multiplierB,
-    myWager,
-    estimatedMyPayout,
-    resolution,
-  }
-}
-
-export function getOptionLabel(bet: Bet, option: BetOption): string {
-  return option === 'A' ? bet.option_a : bet.option_b
-}
-
-export interface WeeklyCloseCalculation {
-  closesAt: Date
-  sundayLimit: Date
-  wasClamped: boolean
-  isWeekClosed: boolean
-}
-
-/**
- * Devuelve el domingo actual de la semana (lunes-domingo) a las 23:59.
- */
-export function getCurrentWeekSundayLimit(nowMs: number = Date.now()): Date {
-  const limit = new Date(nowMs)
-  const daysUntilSunday = (7 - limit.getDay()) % 7
-  limit.setDate(limit.getDate() + daysUntilSunday)
-  limit.setHours(23, 59, 59, 0)
-  return limit
-}
-
-/**
- * Calcula la fecha de cierre para una duración en horas, ajustándola
- * automáticamente al domingo actual a las 23:59 si se supera el límite semanal.
- */
-export function computeClosesAtForDuration(
-  durationHours: number,
-  nowMs: number = Date.now()
-): WeeklyCloseCalculation {
-  const sundayLimit = getCurrentWeekSundayLimit(nowMs)
-  const rawClosesAt = new Date(nowMs + durationHours * 60 * 60 * 1000)
-  const wasClamped = rawClosesAt.getTime() > sundayLimit.getTime()
-  const closesAt = wasClamped ? sundayLimit : rawClosesAt
-  const isWeekClosed = closesAt.getTime() <= nowMs
-
-  return {
-    closesAt,
-    sundayLimit,
-    wasClamped,
-    isWeekClosed,
-  }
-}
-
-export function formatClosesAtLabel(
-  closesAt: Date,
-  nowMs: number = Date.now()
-): string {
-  const now = new Date(nowMs)
-  const timeStr = closesAt.toLocaleTimeString('es-ES', {
-    hour: '2-digit',
-    minute: '2-digit',
-  })
-
-  const startOfToday = new Date(
-    now.getFullYear(),
-    now.getMonth(),
-    now.getDate()
-  ).getTime()
-  const startOfTarget = new Date(
-    closesAt.getFullYear(),
-    closesAt.getMonth(),
-    closesAt.getDate()
-  ).getTime()
-  const diffDays = Math.round((startOfTarget - startOfToday) / 86400000)
-
-  if (diffDays === 0) {
-    return `hoy a las ${timeStr}`
-  }
-  if (diffDays === 1) {
-    return `mañana a las ${timeStr}`
-  }
-
-  const weekday = closesAt.toLocaleDateString('es-ES', { weekday: 'long' })
-  return `${weekday} a las ${timeStr}`
-}
-````
-
-## File: src/lib/supabase.ts
-````typescript
-import { createClient } from '@supabase/supabase-js'
-import type { Database } from '../types/database'
-
-const supabaseUrl = import.meta.env.VITE_SUPABASE_URL
-const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY
-
-export const isSupabaseConfigured = Boolean(supabaseUrl && supabaseAnonKey)
-
-if (!isSupabaseConfigured) {
-  console.warn(
-    'Pirra: VITE_SUPABASE_URL o VITE_SUPABASE_ANON_KEY no están configuradas en .env'
-  )
-}
-
-export const supabase = createClient<Database>(
-  supabaseUrl || 'https://placeholder.supabase.co',
-  supabaseAnonKey || 'placeholder-anon-key'
-)
 ````
 
 ## File: src/types/database.ts
@@ -5255,6 +8841,14 @@ export type Json =
 
 export type BetStatus = 'open' | 'closed' | 'resolved'
 export type BetOption = 'A' | 'B'
+export type ReactionEmoji = '🔥' | '😂' | '💀' | '🤡'
+
+export const REACTION_EMOJIS: readonly ReactionEmoji[] = [
+  '🔥',
+  '😂',
+  '💀',
+  '🤡',
+] as const
 
 export type Database = {
   public: {
@@ -5266,6 +8860,7 @@ export type Database = {
           invite_code: string
           created_by: string
           current_week_start: string
+          weekly_stake: string
           created_at: string
         }
         Insert: {
@@ -5274,6 +8869,7 @@ export type Database = {
           invite_code?: string
           created_by: string
           current_week_start?: string
+          weekly_stake?: string
           created_at?: string
         }
         Update: {
@@ -5282,6 +8878,7 @@ export type Database = {
           invite_code?: string
           created_by?: string
           current_week_start?: string
+          weekly_stake?: string
           created_at?: string
         }
         Relationships: []
@@ -5412,6 +9009,38 @@ export type Database = {
           },
         ]
       }
+      bet_reactions: {
+        Row: {
+          id: string
+          bet_id: string
+          user_id: string
+          emoji: ReactionEmoji
+          created_at: string
+        }
+        Insert: {
+          id?: string
+          bet_id: string
+          user_id: string
+          emoji: ReactionEmoji
+          created_at?: string
+        }
+        Update: {
+          id?: string
+          bet_id?: string
+          user_id?: string
+          emoji?: ReactionEmoji
+          created_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: 'bet_reactions_bet_id_fkey'
+            columns: ['bet_id']
+            isOneToOne: false
+            referencedRelation: 'bets'
+            referencedColumns: ['id']
+          },
+        ]
+      }
       weekly_history: {
         Row: {
           id: string
@@ -5452,6 +9081,33 @@ export type Database = {
             referencedColumns: ['id']
           },
         ]
+      }
+      push_subscriptions: {
+        Row: {
+          id: string
+          user_id: string
+          endpoint: string
+          p256dh: string
+          auth: string
+          created_at: string
+        }
+        Insert: {
+          id?: string
+          user_id: string
+          endpoint: string
+          p256dh: string
+          auth: string
+          created_at?: string
+        }
+        Update: {
+          id?: string
+          user_id?: string
+          endpoint?: string
+          p256dh?: string
+          auth?: string
+          created_at?: string
+        }
+        Relationships: []
       }
     }
     Views: {
@@ -5523,6 +9179,13 @@ export type Database = {
         }
         Returns: Database['public']['Tables']['groups']['Row']
       }
+      update_group_stake: {
+        Args: {
+          p_group_id: string
+          p_stake: string
+        }
+        Returns: Database['public']['Tables']['groups']['Row']
+      }
       get_group_bet_participant_counts: {
         Args: {
           p_group_id: string
@@ -5553,29 +9216,26 @@ export type Group = Tables<'groups'>
 export type GroupMember = Tables<'group_members'>
 export type Bet = Tables<'bets'>
 export type Wager = Tables<'wagers'>
+export type BetReaction = Tables<'bet_reactions'>
 export type WeeklyHistory = Tables<'weekly_history'>
+export type PushSubscriptionRow = Tables<'push_subscriptions'>
 ````
 
 ## File: src/App.tsx
 ````typescript
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
 import { Flame, Plus, Trophy, Loader2 } from 'lucide-react'
 import { usePirraSession } from './hooks/usePirraSession'
 import { useGroupBets } from './hooks/useGroupBets'
+import { useGroupRanking } from './hooks/useGroupRanking'
 import { AuthScreen } from './components/AuthScreen'
 import { GroupOnboarding } from './components/GroupOnboarding'
 import { Header } from './components/Header'
 import { BetsFeed } from './components/BetsFeed'
 import { CreateBetForm } from './components/CreateBetForm'
+import { RankingTab } from './components/RankingTab'
 
 type Tab = 'apuestas' | 'crear' | 'ranking'
-
-const SAMPLE_RANKING = [
-  { pos: 1, name: 'Lucía', handle: '@lucia', delta: '+480 pts', winRate: '72%', positive: true },
-  { pos: 2, name: 'Marcos', handle: '@marcos', delta: '+215 pts', winRate: '61%', positive: true },
-  { pos: 3, name: 'Hugo', handle: '@hugo', delta: '+90 pts', winRate: '54%', positive: true },
-  { pos: 4, name: 'Dani', handle: '@dani', delta: '-140 pts', winRate: '33%', positive: false },
-]
 
 export function App() {
   const {
@@ -5606,7 +9266,23 @@ export function App() {
     placeWager,
     createBet,
     resolveBet,
+    toggleReaction,
   } = useGroupBets(activeMembership?.group.id ?? null, user?.id ?? null)
+
+  const {
+    members: rankingMembers,
+    history: weeklyHistory,
+    loading: rankingLoading,
+    refreshing: rankingRefreshing,
+    error: rankingError,
+    refetch: refetchRanking,
+    updateGroupStake,
+    claimDailyRescue,
+  } = useGroupRanking(activeMembership?.group.id ?? null)
+
+  const handleBalanceChanged = useCallback(async () => {
+    await Promise.all([refreshMemberships(), refetchRanking()])
+  }, [refreshMemberships, refetchRanking])
 
   if (authLoading || (user && groupsLoading && memberships.length === 0)) {
     return (
@@ -5652,6 +9328,7 @@ export function App() {
           {activeTab === 'apuestas' && (
             <BetsFeed
               bets={bets}
+              groupName={activeMembership.group.name}
               loading={betsLoading}
               refreshing={betsRefreshing}
               error={betsError}
@@ -5660,7 +9337,8 @@ export function App() {
               onRefetch={refetchBets}
               onPlaceWager={placeWager}
               onResolveBet={resolveBet}
-              onBalanceChanged={refreshMemberships}
+              onToggleReaction={toggleReaction}
+              onBalanceChanged={handleBalanceChanged}
               onGoToCreate={() => setActiveTab('crear')}
             />
           )}
@@ -5674,51 +9352,19 @@ export function App() {
           )}
 
           {activeTab === 'ranking' && (
-            <section className="space-y-3">
-              <div className="flex items-center justify-between">
-                <h2 className="text-sm font-semibold uppercase tracking-wider text-zinc-400">
-                  Ranking del grupo
-                </h2>
-                <span className="text-xs text-zinc-500">Esta semana</span>
-              </div>
-
-              <div className="bg-zinc-900/90 border border-zinc-800/80 rounded-2xl divide-y divide-zinc-800/70 overflow-hidden">
-                {SAMPLE_RANKING.map((player) => (
-                  <div
-                    key={player.handle}
-                    className="flex items-center justify-between px-4 py-3.5"
-                  >
-                    <div className="flex items-center gap-3">
-                      <span
-                        className={`w-7 h-7 rounded-lg flex items-center justify-center text-xs font-black ${
-                          player.pos === 1
-                            ? 'bg-lime-400 text-zinc-950'
-                            : 'bg-zinc-800 text-zinc-300'
-                        }`}
-                      >
-                        {player.pos}
-                      </span>
-                      <div>
-                        <p className="text-sm font-semibold text-zinc-100">
-                          {player.name}
-                        </p>
-                        <p className="text-xs text-zinc-500">
-                          {player.handle} · {player.winRate} acierto
-                        </p>
-                      </div>
-                    </div>
-
-                    <span
-                      className={`text-sm font-extrabold ${
-                        player.positive ? 'text-lime-400' : 'text-rose-400'
-                      }`}
-                    >
-                      {player.delta}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </section>
+            <RankingTab
+              group={activeMembership.group}
+              currentMember={activeMembership.member}
+              members={rankingMembers}
+              history={weeklyHistory}
+              loading={rankingLoading}
+              refreshing={rankingRefreshing}
+              error={rankingError}
+              onRefetch={refetchRanking}
+              onUpdateStake={updateGroupStake}
+              onClaimRescue={claimDailyRescue}
+              onMembershipChanged={refreshMemberships}
+            />
           )}
         </main>
 
@@ -5766,7 +9412,10 @@ export function App() {
 
             <button
               type="button"
-              onClick={() => setActiveTab('ranking')}
+              onClick={() => {
+                setActiveTab('ranking')
+                void refetchRanking()
+              }}
               className={`flex flex-col items-center gap-1 py-1 text-xs font-semibold transition-colors ${
                 activeTab === 'ranking'
                   ? 'text-lime-400'

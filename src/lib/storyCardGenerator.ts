@@ -282,7 +282,11 @@ function drawStoryHeader(ctx: CanvasRenderingContext2D, groupName: string) {
 }
 
 function drawStoryFooterWatermark(ctx: CanvasRenderingContext2D) {
-  const dividerY = 1690
+  const dividerY = 1664
+  const cleanHost =
+    typeof window !== 'undefined' && window.location.host
+      ? window.location.host
+      : 'pirra.pages.dev'
 
   // Subtle gradient divider
   const lineGrad = ctx.createLinearGradient(84, dividerY, STORY_WIDTH - 84, dividerY)
@@ -297,17 +301,37 @@ function drawStoryFooterWatermark(ctx: CanvasRenderingContext2D) {
   ctx.textAlign = 'center'
   ctx.textBaseline = 'middle'
 
-  // Large subtle watermark wordmark
+  // Large watermark wordmark
   ctx.fillStyle = '#a3e635'
-  ctx.font = `900 54px ${FONT_FAMILY}`
-  ctx.fillText('PIRRA', STORY_WIDTH / 2, 1766)
+  ctx.font = `900 50px ${FONT_FAMILY}`
+  ctx.fillText('PIRRA', STORY_WIDTH / 2, 1724)
+
+  // Prominent clean domain pill
+  const hostFont = `800 28px ${FONT_FAMILY}`
+  ctx.font = hostFont
+  const hostPaddingX = 32
+  const hostHeight = 52
+  const hostText = truncateLine(ctx, cleanHost, STORY_WIDTH - 240)
+  const hostWidth = Math.ceil(ctx.measureText(hostText).width + hostPaddingX * 2)
+  const hostX = Math.round((STORY_WIDTH - hostWidth) / 2)
+  const hostY = 1764
+
+  drawRoundedRect(ctx, hostX, hostY, hostWidth, hostHeight, hostHeight / 2)
+  ctx.fillStyle = 'rgba(163, 230, 53, 0.14)'
+  ctx.fill()
+  ctx.lineWidth = 2
+  ctx.strokeStyle = 'rgba(163, 230, 53, 0.45)'
+  ctx.stroke()
+
+  ctx.fillStyle = '#ecfccb'
+  ctx.fillText(hostText, STORY_WIDTH / 2, hostY + hostHeight / 2 + 1)
 
   ctx.fillStyle = '#71717a'
-  ctx.font = `600 24px ${FONT_FAMILY}`
+  ctx.font = `600 22px ${FONT_FAMILY}`
   ctx.fillText(
     'Empirra con tu grupo · Apuestas entre amigos',
     STORY_WIDTH / 2,
-    1822
+    1846
   )
   ctx.restore()
 }

@@ -15,6 +15,7 @@ type OnboardingTab = 'create' | 'join'
 
 interface GroupOnboardingProps {
   initialInviteCode: string | null
+  defaultNickname?: string
   userEmail?: string
   onCreateGroup: (name: string, nickname: string) => Promise<Group>
   onJoinGroup: (inviteCode: string, nickname: string) => Promise<Group>
@@ -25,6 +26,7 @@ interface GroupOnboardingProps {
 
 export function GroupOnboarding({
   initialInviteCode,
+  defaultNickname = '',
   userEmail,
   onCreateGroup,
   onJoinGroup,
@@ -37,7 +39,7 @@ export function GroupOnboarding({
   )
   const [groupName, setGroupName] = useState('')
   const [inviteCode, setInviteCode] = useState(initialInviteCode ?? '')
-  const [nickname, setNickname] = useState('')
+  const [nickname, setNickname] = useState(defaultNickname)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
 

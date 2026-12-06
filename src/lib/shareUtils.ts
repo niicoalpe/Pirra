@@ -1,10 +1,18 @@
-import type { Group } from '../types/database'
+import type { Bet, Group } from '../types/database'
 
 export function getGroupInviteUrl(inviteCode: string): string {
   if (typeof window === 'undefined') {
     return `/?join=${inviteCode}`
   }
   return `${window.location.origin}/?join=${inviteCode}`
+}
+
+export function buildActiveBetWhatsAppMessage(
+  bet: Pick<Bet, 'title' | 'option_a' | 'option_b'>,
+  inviteCode: string
+): string {
+  const url = getGroupInviteUrl(inviteCode)
+  return `🔥 Nueva apuesta en Pirra: "${bet.title}" (${bet.option_a} vs ${bet.option_b}) — Entra y empírrate antes de que cierre: ${url}`
 }
 
 export function buildWhatsAppShareMessage(

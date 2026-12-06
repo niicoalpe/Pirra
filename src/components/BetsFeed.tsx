@@ -1,15 +1,25 @@
 import { useMemo, useState } from 'react'
 import {
   AlertCircle,
+  Check,
   Flame,
   Loader2,
+  MessageCircle,
   Plus,
   RefreshCw,
+  Sparkles,
   Trophy,
 } from 'lucide-react'
 import { type EnrichedBet, useNow } from '../hooks/useGroupBets'
 import { getOptionLabel } from '../lib/betUtils'
-import type { Bet, BetOption, ReactionEmoji, Wager } from '../types/database'
+import { buildWhatsAppShareMessage, shareOnWhatsApp } from '../lib/shareUtils'
+import type {
+  Bet,
+  BetOption,
+  Group,
+  ReactionEmoji,
+  Wager,
+} from '../types/database'
 import { BetCard } from './BetCard'
 import { EmpirrarModal } from './EmpirrarModal'
 import { ProofImageModal } from './ProofImageModal'
@@ -20,7 +30,8 @@ type FeedSubTab = 'activas' | 'resueltas'
 
 interface BetsFeedProps {
   bets: EnrichedBet[]
-  groupName: string
+  group: Group
+  memberCount: number | null
   loading: boolean
   refreshing: boolean
   error: string | null
@@ -39,12 +50,14 @@ interface BetsFeedProps {
   ) => Promise<Bet>
   onToggleReaction: (betId: string, emoji: ReactionEmoji) => Promise<void>
   onBalanceChanged: () => Promise<void>
+  onToast?: (message: string) => void
   onGoToCreate?: () => void
 }
 
 export function BetsFeed({
   bets,
-  groupName,
+  group,
+  memberCount,
   loading,
   refreshing,
   error,
@@ -55,11 +68,13 @@ export function BetsFeed({
   onResolveBet,
   onToggleReaction,
   onBalanceChanged,
+  onToast,
   onGoToCreate,
 }: BetsFeedProps) {
   const nowMs = useNow(1000)
 
   const [subTab, setSubTab] = useState<FeedSubTab>('activas')
+  const [inviteCopied, setInviteCopied] = useState(false)
   const [modalState, setModalState] = useState<{
     bet: Bet
     initialOption: BetOption
@@ -108,6 +123,7 @@ export function BetsFeed({
     amount: number
   ) => {
     await onPlaceWager(betId, option, amount)
+    onToast?.('🔥 ¡Empirrado!')
     await onBalanceChanged()
   }
 
@@ -117,7 +133,17 @@ export function BetsFeed({
     proofFile: File | null
   ) => {
     await onResolveBet(betId, winnerOption, proofFile)
+    onToast?.('⚖️ ¡Bote repartido!')
     await onBalanceChanged()
+  }
+
+  const handleInviteWhatsApp = async () => {
+    const message = buildWhatsAppShareMessage(group)
+    const result = await shareOnWhatsApp(message)
+    if (result === 'copied') {
+      setInviteCopied(true)
+      window.setTimeout(() => setInviteCopied(false), 2200)
+    }
   }
 
   if (loading) {
@@ -164,7 +190,8 @@ export function BetsFeed({
       {featuredDailyBet && (
         <BetCard
           item={featuredDailyBet}
-          groupName={groupName}
+          groupName={group.name}
+          inviteCode={group.invite_code}
           currentUserId={userId}
           nowMs={nowMs}
           isFeaturedDaily
@@ -246,7 +273,66 @@ export function BetsFeed({
       </div>
 
       {/* Lista de tarjetas o estado vacío */}
-      {displayedBets.length === 0 ? (
+      {bets.length === 0 && memberCount === 1 && subTab === 'activas' ? (
+        <div className="rounded-2xl bg-gradient-to-br from-lime-400/10 via-zinc-900/95 to-zinc-900 border border-lime-400/30 p-5 space-y-4 shadow-lg shadow-black/30">
+          <div className="flex items-start gap-3">
+            <div className="w-10 h-10 rounded-xl bg-lime-400/15 border border-lime-400/35 flex items-center justify-center shrink-0">
+              <Sparkles className="w-5 h-5 text-lime-400" />
+            </div>
+            <div className="space-y-1">
+              <h3 className="text-sm font-black text-zinc-50">
+                ¡Tu grupo ya está listo!
+              </h3>
+              <p className="text-xs text-zinc-400 leading-relaxed">
+                De momento estás solo en{' '}
+                <span className="font-semibold text-zinc-200">{group.name}</span>.
+                Arranca en 2 pasos rápidos:
+              </p>
+            </div>
+          </div>
+
+          <div className="space-y-2.5">
+            <div className="rounded-xl bg-zinc-950/80 border border-zinc-800/90 p-3.5 space-y-2.5">
+              <p className="text-xs font-bold text-zinc-100">
+                1. Pasa el enlace por WhatsApp
+              </p>
+              <button
+                type="button"
+                onClick={() => void handleInviteWhatsApp()}
+                className="w-full py-2.5 px-3.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 active:scale-[0.99] text-zinc-950 font-black text-xs flex items-center justify-center gap-2 transition-all shadow-[0_0_18px_rgba(16,185,129,0.22)]"
+              >
+                {inviteCopied ? (
+                  <>
+                    <Check className="w-4 h-4 stroke-[2.5]" />
+                    <span>¡Invitación copiada!</span>
+                  </>
+                ) : (
+                  <>
+                    <MessageCircle className="w-4 h-4 stroke-[2.5]" />
+                    <span>Invitar colegas por WhatsApp</span>
+                  </>
+                )}
+              </button>
+            </div>
+
+            <div className="rounded-xl bg-zinc-950/80 border border-zinc-800/90 p-3.5 space-y-2.5">
+              <p className="text-xs font-bold text-zinc-100">
+                2. Lanza la primera apuesta
+              </p>
+              {onGoToCreate && (
+                <button
+                  type="button"
+                  onClick={onGoToCreate}
+                  className="w-full py-2.5 px-3.5 rounded-xl bg-lime-400 hover:bg-lime-300 active:scale-[0.99] text-zinc-950 font-black text-xs flex items-center justify-center gap-1.5 transition-all shadow-[0_0_18px_rgba(163,230,53,0.22)]"
+                >
+                  <Plus className="w-4 h-4 stroke-[2.5]" />
+                  <span>Crear primera apuesta</span>
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      ) : displayedBets.length === 0 ? (
         <div className="rounded-2xl bg-zinc-900/60 border border-zinc-800/70 px-5 py-10 text-center space-y-3">
           <div className="w-11 h-11 rounded-2xl bg-zinc-800/90 border border-zinc-700/80 flex items-center justify-center mx-auto text-zinc-400">
             {subTab === 'activas' ? (
@@ -287,7 +373,8 @@ export function BetsFeed({
             <BetCard
               key={item.bet.id}
               item={item}
-              groupName={groupName}
+              groupName={group.name}
+              inviteCode={group.invite_code}
               currentUserId={userId}
               nowMs={nowMs}
               onEmpirrar={handleOpenEmpirrar}

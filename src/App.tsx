@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Flame, Plus, Trophy, Loader2 } from 'lucide-react'
 import { usePirraSession } from './hooks/usePirraSession'
 import { useGroupBets } from './hooks/useGroupBets'
@@ -9,6 +9,7 @@ import { Header } from './components/Header'
 import { BetsFeed } from './components/BetsFeed'
 import { CreateBetForm } from './components/CreateBetForm'
 import { RankingTab } from './components/RankingTab'
+import { Toast } from './components/Toast'
 
 type Tab = 'apuestas' | 'crear' | 'ranking'
 
@@ -30,19 +31,36 @@ export function App() {
 
   const [activeTab, setActiveTab] = useState<Tab>('apuestas')
   const [showGroupModal, setShowGroupModal] = useState(false)
+  const [toast, setToast] = useState<{ id: number; message: string } | null>(
+    null
+  )
+  const toastTimerRef = useRef<number | null>(null)
 
-  const {
-    bets,
-    activeFreeBetsCount,
-    loading: betsLoading,
-    refreshing: betsRefreshing,
-    error: betsError,
-    refetch: refetchBets,
-    placeWager,
-    createBet,
-    resolveBet,
-    toggleReaction,
-  } = useGroupBets(activeMembership?.group.id ?? null, user?.id ?? null)
+  const showToast = useCallback((message: string) => {
+    navigator.vibrate?.(20)
+    setToast({ id: Date.now(), message })
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current)
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast(null)
+      toastTimerRef.current = null
+    }, 2600)
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current)
+      }
+    }
+  }, [])
+
+  const rawFullName = user?.user_metadata?.full_name
+  const suggestedNickname =
+    typeof rawFullName === 'string'
+      ? (rawFullName.trim().split(/\s+/)[0]?.slice(0, 24) ?? '')
+      : ''
 
   const {
     members: rankingMembers,
@@ -58,6 +76,27 @@ export function App() {
   const handleBalanceChanged = useCallback(async () => {
     await Promise.all([refreshMemberships(), refetchRanking()])
   }, [refreshMemberships, refetchRanking])
+
+  const handleRealtimeBetResolved = useCallback(() => {
+    void handleBalanceChanged()
+  }, [handleBalanceChanged])
+
+  const {
+    bets,
+    activeFreeBetsCount,
+    loading: betsLoading,
+    refreshing: betsRefreshing,
+    error: betsError,
+    refetch: refetchBets,
+    placeWager,
+    createBet,
+    resolveBet,
+    toggleReaction,
+  } = useGroupBets(
+    activeMembership?.group.id ?? null,
+    user?.id ?? null,
+    handleRealtimeBetResolved
+  )
 
   if (authLoading || (user && groupsLoading && memberships.length === 0)) {
     return (
@@ -78,6 +117,7 @@ export function App() {
     return (
       <GroupOnboarding
         initialInviteCode={pendingJoinCode}
+        defaultNickname={suggestedNickname}
         userEmail={user.email}
         onCreateGroup={createGroup}
         onJoinGroup={joinGroup}
@@ -88,6 +128,7 @@ export function App() {
 
   return (
     <div className="min-h-dvh bg-zinc-950 text-zinc-100">
+      <Toast message={toast?.message ?? null} toastKey={toast?.id} />
       <div className="max-w-md mx-auto min-h-dvh flex flex-col relative border-x border-zinc-900/80 bg-zinc-950">
         {/* Cabecera */}
         <Header
@@ -103,7 +144,8 @@ export function App() {
           {activeTab === 'apuestas' && (
             <BetsFeed
               bets={bets}
-              groupName={activeMembership.group.name}
+              group={activeMembership.group}
+              memberCount={rankingLoading ? null : rankingMembers.length}
               loading={betsLoading}
               refreshing={betsRefreshing}
               error={betsError}
@@ -114,6 +156,7 @@ export function App() {
               onResolveBet={resolveBet}
               onToggleReaction={toggleReaction}
               onBalanceChanged={handleBalanceChanged}
+              onToast={showToast}
               onGoToCreate={() => setActiveTab('crear')}
             />
           )}
@@ -122,7 +165,10 @@ export function App() {
             <CreateBetForm
               activeFreeBetsCount={activeFreeBetsCount}
               onCreateBet={createBet}
-              onSuccessRedirect={() => setActiveTab('apuestas')}
+              onSuccessRedirect={() => {
+                showToast('🚀 ¡Apuesta lanzada!')
+                setActiveTab('apuestas')
+              }}
             />
           )}
 
@@ -208,6 +254,7 @@ export function App() {
         <GroupOnboarding
           isModal
           initialInviteCode={pendingJoinCode}
+          defaultNickname={suggestedNickname}
           onCreateGroup={createGroup}
           onJoinGroup={joinGroup}
           onClose={() => {

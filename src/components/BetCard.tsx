@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import {
   Camera,
+  Check,
   CheckCircle2,
   ChevronDown,
   Clock,
@@ -8,6 +9,7 @@ import {
   Flame,
   Gavel,
   Lock,
+  MessageCircle,
   Sparkles,
   TrendingDown,
   TrendingUp,
@@ -28,11 +30,16 @@ import {
   type BetOption,
   type ReactionEmoji,
 } from '../types/database'
+import {
+  buildActiveBetWhatsAppMessage,
+  shareOnWhatsApp,
+} from '../lib/shareUtils'
 import { ShareCardButton } from './ShareCardButton'
 
 interface BetCardProps {
   item: EnrichedBet
   groupName: string
+  inviteCode: string
   currentUserId: string
   nowMs: number
   isFeaturedDaily?: boolean
@@ -45,6 +52,7 @@ interface BetCardProps {
 export function BetCard({
   item,
   groupName,
+  inviteCode,
   currentUserId,
   nowMs,
   isFeaturedDaily = false,
@@ -62,6 +70,16 @@ export function BetCard({
     reactions,
   } = item
   const [showResolvedWagers, setShowResolvedWagers] = useState(false)
+  const [waCopied, setWaCopied] = useState(false)
+
+  const handleShareActiveBet = async () => {
+    const message = buildActiveBetWhatsAppMessage(bet, inviteCode)
+    const result = await shareOnWhatsApp(message)
+    if (result === 'copied') {
+      setWaCopied(true)
+      window.setTimeout(() => setWaCopied(false), 2200)
+    }
+  }
 
   const stats = computeBetStats(bet, wagers, currentUserId)
   const countdown = formatCountdown(bet.closes_at, nowMs)
@@ -719,17 +737,43 @@ export function BetCard({
         </div>
       )}
 
-      {/* Botón Resolver apuesta (visible si el usuario es el creador o la apuesta ya cerró) */}
-      {canResolve && (
-        <div className="pt-2 border-t border-zinc-800/70">
-          <button
-            type="button"
-            onClick={() => onResolve(bet)}
-            className="w-full py-2.5 px-3.5 rounded-xl bg-amber-400/15 hover:bg-amber-400/20 active:scale-[0.99] border border-amber-400/35 text-xs font-extrabold text-amber-200 flex items-center justify-center gap-2 transition-all"
-          >
-            <Gavel className="w-3.5 h-3.5 text-amber-400" />
-            <span>Resolver apuesta</span>
-          </button>
+      {/* Acciones secundarias de apuesta activa: Picar por WhatsApp + Resolver */}
+      {(isOpenForWagering || canResolve) && (
+        <div
+          className={`pt-2 border-t border-zinc-800/70 ${
+            isOpenForWagering && canResolve ? 'grid grid-cols-2 gap-2' : 'block'
+          }`}
+        >
+          {isOpenForWagering && (
+            <button
+              type="button"
+              onClick={() => void handleShareActiveBet()}
+              className="w-full py-2 px-3 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/15 active:scale-[0.99] border border-emerald-500/25 text-xs font-bold text-emerald-300 flex items-center justify-center gap-1.5 transition-all"
+            >
+              {waCopied ? (
+                <>
+                  <Check className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">Copiado</span>
+                </>
+              ) : (
+                <>
+                  <MessageCircle className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">Picar al grupo</span>
+                </>
+              )}
+            </button>
+          )}
+
+          {canResolve && (
+            <button
+              type="button"
+              onClick={() => onResolve(bet)}
+              className="w-full py-2 px-3 rounded-xl bg-amber-400/15 hover:bg-amber-400/20 active:scale-[0.99] border border-amber-400/35 text-xs font-extrabold text-amber-200 flex items-center justify-center gap-1.5 transition-all"
+            >
+              <Gavel className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              <span className="truncate">Resolver apuesta</span>
+            </button>
+          )}
         </div>
       )}
     </article>

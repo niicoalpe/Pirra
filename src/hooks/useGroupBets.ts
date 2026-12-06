@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { compressProofImage } from '../lib/imageUtils'
-import { supabase } from '../lib/supabase'
+import { isSupabaseConfigured, supabase } from '../lib/supabase'
 import type {
   Bet,
   BetOption,
@@ -29,6 +29,28 @@ export interface EnrichedBet {
   myWager: WagerWithMember | null
   participantCount: number
   reactions: BetReaction[]
+}
+
+interface SendPushPayload {
+  group_id: string
+  title: string
+  body: string
+  url: string
+}
+
+function notifyGroupPush(payload: SendPushPayload): void {
+  if (!isSupabaseConfigured) return
+
+  void supabase.functions
+    .invoke('send-push', { body: payload })
+    .then(({ error }) => {
+      if (error) {
+        console.warn('No se pudo enviar la notificación push:', error.message)
+      }
+    })
+    .catch((err: unknown) => {
+      console.warn('Error al invocar send-push:', err)
+    })
 }
 
 export function useNow(intervalMs = 1000): number {
@@ -154,7 +176,11 @@ async function queryGroupBets(
 
 let realtimeChannelSeq = 0
 
-export function useGroupBets(groupId: string | null, userId: string | null) {
+export function useGroupBets(
+  groupId: string | null,
+  userId: string | null,
+  onRealtimeBetResolved?: () => void
+) {
   const [bets, setBets] = useState<EnrichedBet[]>([])
   const [loadedKey, setLoadedKey] = useState<string | null>(null)
   const [refreshing, setRefreshing] = useState(false)
@@ -164,6 +190,10 @@ export function useGroupBets(groupId: string | null, userId: string | null) {
   useEffect(() => {
     betsRef.current = bets
   }, [bets])
+  const onRealtimeBetResolvedRef = useRef(onRealtimeBetResolved)
+  useEffect(() => {
+    onRealtimeBetResolvedRef.current = onRealtimeBetResolved
+  }, [onRealtimeBetResolved])
   const pendingReactionKeysRef = useRef<Set<string>>(new Set())
 
   const currentKey = groupId && userId ? `${groupId}:${userId}` : null
@@ -175,6 +205,7 @@ export function useGroupBets(groupId: string | null, userId: string | null) {
     let cancelled = false
     let latestRequestId = 0
     let refreshTimer: number | null = null
+    let resolvedNotifyTimer: number | null = null
 
     const fetchBets = (silent: boolean) => {
       const requestId = ++latestRequestId
@@ -210,6 +241,19 @@ export function useGroupBets(groupId: string | null, userId: string | null) {
       }, 150)
     }
 
+    const scheduleRealtimeBetResolved = () => {
+      if (cancelled) return
+      if (resolvedNotifyTimer !== null) {
+        window.clearTimeout(resolvedNotifyTimer)
+      }
+      resolvedNotifyTimer = window.setTimeout(() => {
+        resolvedNotifyTimer = null
+        if (!cancelled) {
+          onRealtimeBetResolvedRef.current?.()
+        }
+      }, 250)
+    }
+
     fetchBets(false)
 
     const channel = supabase
@@ -222,7 +266,16 @@ export function useGroupBets(groupId: string | null, userId: string | null) {
           table: 'bets',
           filter: `group_id=eq.${groupId}`,
         },
-        scheduleRealtimeRefresh
+        (payload) => {
+          scheduleRealtimeRefresh()
+          const nextBet = payload.new as Partial<Bet> | null
+          if (
+            nextBet?.status === 'resolved' ||
+            (payload.eventType === 'UPDATE' && !nextBet?.status)
+          ) {
+            scheduleRealtimeBetResolved()
+          }
+        }
       )
       .on(
         'postgres_changes',
@@ -248,6 +301,9 @@ export function useGroupBets(groupId: string | null, userId: string | null) {
       cancelled = true
       if (refreshTimer !== null) {
         window.clearTimeout(refreshTimer)
+      }
+      if (resolvedNotifyTimer !== null) {
+        window.clearTimeout(resolvedNotifyTimer)
       }
       void supabase.removeChannel(channel)
     }
@@ -307,8 +363,19 @@ export function useGroupBets(groupId: string | null, userId: string | null) {
         throw new Error(rpcError.message)
       }
 
+      const createdBet = data as Bet
+
+      notifyGroupPush({
+        group_id: createdBet.group_id,
+        title: createdBet.is_daily
+          ? '🔥 ¡Nueva Apuesta del Día!'
+          : '🎲 ¡Nueva apuesta en tu grupo!',
+        body: `${createdBet.title} (${createdBet.option_a} vs ${createdBet.option_b})`,
+        url: '/',
+      })
+
       await refetch()
-      return data as Bet
+      return createdBet
     },
     [groupId, refetch]
   )
@@ -365,8 +432,19 @@ export function useGroupBets(groupId: string | null, userId: string | null) {
         throw new Error(rpcError.message)
       }
 
+      const resolvedBet = data as Bet
+      const winningLabel =
+        winnerOption === 'A' ? resolvedBet.option_a : resolvedBet.option_b
+
+      notifyGroupPush({
+        group_id: resolvedBet.group_id,
+        title: '⚖️ ¡Apuesta resuelta!',
+        body: `${resolvedBet.title} — Ganó: ${winningLabel}`,
+        url: '/',
+      })
+
       await refetch()
-      return data as Bet
+      return resolvedBet
     },
     [groupId, refetch]
   )
