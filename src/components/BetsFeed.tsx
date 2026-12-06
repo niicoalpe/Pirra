@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   AlertCircle,
   Check,
@@ -73,7 +73,23 @@ export function BetsFeed({
 }: BetsFeedProps) {
   const nowMs = useNow(1000)
 
-  const [subTab, setSubTab] = useState<FeedSubTab>('activas')
+  const [subTab, setSubTab] = useState<FeedSubTab>(() => {
+    if (typeof window === 'undefined') return 'activas'
+    const params = new URLSearchParams(window.location.search)
+    return params.get('tab') === 'resueltas' ? 'resueltas' : 'activas'
+  })
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const url = new URL(window.location.href)
+    if (url.searchParams.get('tab') === 'resueltas') {
+      url.searchParams.delete('tab')
+      const nextSearch = url.searchParams.toString()
+      const nextUrl =
+        url.pathname + (nextSearch ? `?${nextSearch}` : '') + url.hash
+      window.history.replaceState(window.history.state, '', nextUrl)
+    }
+  }, [])
   const [inviteCopied, setInviteCopied] = useState(false)
   const [modalState, setModalState] = useState<{
     bet: Bet

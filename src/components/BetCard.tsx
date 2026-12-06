@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
   Camera,
   Check,
@@ -34,6 +34,7 @@ import {
   buildActiveBetWhatsAppMessage,
   shareOnWhatsApp,
 } from '../lib/shareUtils'
+import { celebrateWonBet } from '../lib/confetti'
 import { ShareCardButton } from './ShareCardButton'
 
 interface BetCardProps {
@@ -84,6 +85,7 @@ export function BetCard({
   const stats = computeBetStats(bet, wagers, currentUserId)
   const countdown = formatCountdown(bet.closes_at, nowMs)
   const isResolved = bet.status === 'resolved'
+  const resolutionStatus = stats.resolution?.status ?? null
   const isOpenForWagering = bet.status === 'open' && !countdown.expired
   const isUnlocked = Boolean(myWager) || isResolved
   const canResolve =
@@ -91,6 +93,69 @@ export function BetCard({
     (bet.creator_id === currentUserId ||
       bet.status === 'closed' ||
       countdown.expired)
+
+  useEffect(() => {
+    if (isResolved && resolutionStatus === 'won') {
+      celebrateWonBet(bet.id)
+    }
+  }, [isResolved, resolutionStatus, bet.id])
+
+  const topWagerId =
+    wagers.length >= 2
+      ? wagers.reduce(
+          (best, current) => (current.amount > best.amount ? current : best),
+          wagers[0]
+        ).id
+      : null
+
+  const reactionsRow = (
+    <div
+      className="grid grid-cols-4 gap-2"
+      role="group"
+      aria-label="Reacciones a la apuesta"
+    >
+      {REACTION_EMOJIS.map((emoji) => {
+        let count = 0
+        let hasReacted = false
+        for (const reaction of reactions) {
+          if (reaction.emoji === emoji) {
+            count += 1
+            if (reaction.user_id === currentUserId) {
+              hasReacted = true
+            }
+          }
+        }
+
+        return (
+          <button
+            key={emoji}
+            type="button"
+            aria-pressed={hasReacted}
+            aria-label={`Reaccionar con ${emoji} (${count})`}
+            onClick={() => onToggleReaction(bet.id, emoji)}
+            className={`flex items-center justify-center gap-1.5 rounded-xl py-2 px-2 border text-xs font-bold tabular-nums active:scale-95 transition-all ${
+              hasReacted
+                ? 'bg-lime-400/15 border-lime-400/50 text-lime-200 shadow-[0_0_12px_rgba(163,230,53,0.16)]'
+                : 'bg-zinc-950/75 border-zinc-800/90 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
+            }`}
+          >
+            <span className="text-sm leading-none">{emoji}</span>
+            <span
+              className={
+                hasReacted
+                  ? 'text-lime-300 font-extrabold'
+                  : count > 0
+                    ? 'text-zinc-200'
+                    : 'text-zinc-500'
+              }
+            >
+              {count}
+            </span>
+          </button>
+        )
+      })}
+    </div>
+  )
 
   if (isResolved) {
     const winnerOption = bet.winner_option
@@ -216,52 +281,7 @@ export function BetCard({
         )}
 
         {/* Reacciones rápidas */}
-        <div
-          className="grid grid-cols-4 gap-2"
-          role="group"
-          aria-label="Reacciones a la apuesta"
-        >
-          {REACTION_EMOJIS.map((emoji) => {
-            let count = 0
-            let hasReacted = false
-            for (const reaction of reactions) {
-              if (reaction.emoji === emoji) {
-                count += 1
-                if (reaction.user_id === currentUserId) {
-                  hasReacted = true
-                }
-              }
-            }
-
-            return (
-              <button
-                key={emoji}
-                type="button"
-                aria-pressed={hasReacted}
-                aria-label={`Reaccionar con ${emoji} (${count})`}
-                onClick={() => onToggleReaction(bet.id, emoji)}
-                className={`flex items-center justify-center gap-1.5 rounded-xl py-2 px-2 border text-xs font-bold tabular-nums active:scale-95 transition-all ${
-                  hasReacted
-                    ? 'bg-lime-400/15 border-lime-400/50 text-lime-200 shadow-[0_0_12px_rgba(163,230,53,0.16)]'
-                    : 'bg-zinc-950/75 border-zinc-800/90 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
-                }`}
-              >
-                <span className="text-sm leading-none">{emoji}</span>
-                <span
-                  className={
-                    hasReacted
-                      ? 'text-lime-300 font-extrabold'
-                      : count > 0
-                        ? 'text-zinc-200'
-                        : 'text-zinc-500'
-                  }
-                >
-                  {count}
-                </span>
-              </button>
-            )
-          })}
-        </div>
+        {reactionsRow}
 
         {/* Acciones resuelta: foto de prueba + compartir Story */}
         <div
@@ -298,6 +318,7 @@ export function BetCard({
                 : undefined,
               isDaily: bet.is_daily,
               creatorNickname,
+              proofImageUrl: bet.proof_image_url,
             }}
           />
         </div>
@@ -691,6 +712,7 @@ export function BetCard({
             <div className="space-y-1.5 max-h-48 overflow-y-auto pr-0.5">
               {wagers.map((w) => {
                 const isMe = w.user_id === currentUserId
+                const isTopBettor = topWagerId === w.id
                 return (
                   <div
                     key={w.id}
@@ -712,6 +734,11 @@ export function BetCard({
                           </span>
                         )}
                       </span>
+                      {isTopBettor && (
+                        <span className="inline-flex items-center gap-0.5 text-[10px] font-black text-amber-300 bg-amber-400/15 border border-amber-400/35 px-1.5 py-0.5 rounded-md shrink-0">
+                          🐋 Top
+                        </span>
+                      )}
                     </div>
 
                     <div className="flex items-center gap-2 shrink-0">
@@ -736,6 +763,9 @@ export function BetCard({
           </div>
         </div>
       )}
+
+      {/* Reacciones rápidas en apuestas activas */}
+      {reactionsRow}
 
       {/* Acciones secundarias de apuesta activa: Picar por WhatsApp + Resolver */}
       {(isOpenForWagering || canResolve) && (

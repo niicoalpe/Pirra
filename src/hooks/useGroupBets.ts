@@ -105,9 +105,6 @@ async function queryGroupBets(
   }
 
   const betIds = rawBets.map((b) => b.id)
-  const resolvedBetIds = rawBets
-    .filter((b) => b.status === 'resolved')
-    .map((b) => b.id)
   const wagersByBetId = new Map<string, WagerWithMember[]>()
   const reactionsByBetId = new Map<string, BetReaction[]>()
 
@@ -119,13 +116,11 @@ async function queryGroupBets(
         .in('bet_id', betIds)
         .order('amount', { ascending: false })
         .order('created_at', { ascending: true }),
-      resolvedBetIds.length > 0
-        ? supabase
-            .from('bet_reactions')
-            .select('*')
-            .in('bet_id', resolvedBetIds)
-            .order('created_at', { ascending: true })
-        : Promise.resolve({ data: [] as BetReaction[], error: null }),
+      supabase
+        .from('bet_reactions')
+        .select('*')
+        .in('bet_id', betIds)
+        .order('created_at', { ascending: true }),
     ])
 
     if (wagersResult.error) {
@@ -440,7 +435,7 @@ export function useGroupBets(
         group_id: resolvedBet.group_id,
         title: '⚖️ ¡Apuesta resuelta!',
         body: `${resolvedBet.title} — Ganó: ${winningLabel}`,
-        url: '/',
+        url: '/?tab=resueltas',
       })
 
       await refetch()

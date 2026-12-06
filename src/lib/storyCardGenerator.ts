@@ -11,6 +11,7 @@ export interface ResolvedBetStoryPayload {
   winnerPercent?: number
   isDaily?: boolean
   creatorNickname?: string
+  proofImageUrl?: string | null
 }
 
 export interface WeeklyPodiumStoryPayload {
@@ -336,23 +337,132 @@ function drawStoryFooterWatermark(ctx: CanvasRenderingContext2D) {
   ctx.restore()
 }
 
+function loadStoryImage(
+  url: string,
+  timeoutMs = 4500
+): Promise<HTMLImageElement | null> {
+  return new Promise((resolve) => {
+    if (typeof Image === 'undefined') {
+      resolve(null)
+      return
+    }
+
+    const img = new Image()
+    let settled = false
+
+    const finish = (result: HTMLImageElement | null) => {
+      if (settled) return
+      settled = true
+      window.clearTimeout(timerId)
+      img.onload = null
+      img.onerror = null
+      resolve(result)
+    }
+
+    const timerId = window.setTimeout(() => {
+      finish(null)
+    }, timeoutMs)
+
+    img.crossOrigin = 'anonymous'
+    img.onload = () => {
+      if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+        finish(img)
+      } else {
+        finish(null)
+      }
+    }
+    img.onerror = () => {
+      finish(null)
+    }
+
+    try {
+      img.src = url
+    } catch {
+      finish(null)
+    }
+  })
+}
+
+function drawCoverImage(
+  ctx: CanvasRenderingContext2D,
+  img: HTMLImageElement,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  radius: number
+) {
+  ctx.save()
+  drawRoundedRect(ctx, x, y, w, h, radius)
+  ctx.fillStyle = '#18181b'
+  ctx.fill()
+  ctx.clip()
+
+  const imgRatio = img.naturalWidth / img.naturalHeight
+  const boxRatio = w / h
+  let drawW = w
+  let drawH = h
+  let drawX = x
+  let drawY = y
+
+  if (imgRatio > boxRatio) {
+    drawH = h
+    drawW = h * imgRatio
+    drawX = x - (drawW - w) / 2
+  } else {
+    drawW = w
+    drawH = w / imgRatio
+    drawY = y - (drawH - h) / 2
+  }
+
+  ctx.drawImage(img, drawX, drawY, drawW, drawH)
+
+  // Subtle top vignette so the badge stays crisp over bright photos
+  const topScrim = ctx.createLinearGradient(x, y, x, y + 110)
+  topScrim.addColorStop(0, 'rgba(9, 9, 11, 0.55)')
+  topScrim.addColorStop(1, 'rgba(9, 9, 11, 0)')
+  ctx.fillStyle = topScrim
+  ctx.fillRect(x, y, w, 110)
+
+  ctx.restore()
+
+  // Clean outer border
+  ctx.save()
+  drawRoundedRect(ctx, x, y, w, h, radius)
+  ctx.lineWidth = 2.5
+  ctx.strokeStyle = 'rgba(163, 230, 53, 0.35)'
+  ctx.stroke()
+  ctx.restore()
+
+  drawPill(ctx, x + 24, y + 24, '📸  FOTO DE PRUEBA', {
+    font: `800 20px ${FONT_FAMILY}`,
+    textColor: '#f4f4f5',
+    bgColor: 'rgba(9, 9, 11, 0.72)',
+    borderColor: 'rgba(255, 255, 255, 0.22)',
+    height: 44,
+    paddingX: 20,
+  })
+}
+
 function renderResolvedBetStory(
   ctx: CanvasRenderingContext2D,
-  payload: ResolvedBetStoryPayload
+  payload: ResolvedBetStoryPayload,
+  proofImage: HTMLImageElement | null = null
 ) {
+  const hasProof = Boolean(proofImage)
   drawStoryBackground(ctx, 'rgba(163, 230, 53, 0.14)')
   drawStoryHeader(ctx, payload.groupName)
 
   const contentX = 84
   const contentW = STORY_WIDTH - contentX * 2
-  let cursorY = 264
+  let cursorY = hasProof ? 228 : 264
 
   // Eyebrow badge
   const eyebrowText = payload.isDaily
     ? '✨  APUESTA DEL DÍA · RESUELTA'
     : '✓  APUESTA RESUELTA'
   drawPill(ctx, contentX, cursorY, eyebrowText, {
-    font: `800 24px ${FONT_FAMILY}`,
+    font: `800 ${hasProof ? 22 : 24}px ${FONT_FAMILY}`,
     textColor: payload.isDaily ? '#fde68a' : '#bef264',
     bgColor: payload.isDaily
       ? 'rgba(251, 191, 36, 0.16)'
@@ -360,22 +470,31 @@ function renderResolvedBetStory(
     borderColor: payload.isDaily
       ? 'rgba(251, 191, 36, 0.42)'
       : 'rgba(163, 230, 53, 0.4)',
-    height: 60,
-    paddingX: 30,
+    height: hasProof ? 54 : 60,
+    paddingX: hasProof ? 26 : 30,
   })
-  cursorY += 102
+  cursorY += hasProof ? 82 : 102
 
   // Bet Title
-  const titleFontSize =
-    payload.title.length > 85 ? 48 : payload.title.length > 48 ? 56 : 66
-  const titleLineHeight = Math.round(titleFontSize * 1.24)
+  const titleFontSize = hasProof
+    ? payload.title.length > 85
+      ? 42
+      : payload.title.length > 48
+        ? 48
+        : 54
+    : payload.title.length > 85
+      ? 48
+      : payload.title.length > 48
+        ? 56
+        : 66
+  const titleLineHeight = Math.round(titleFontSize * (hasProof ? 1.2 : 1.24))
   ctx.save()
   ctx.font = `900 ${titleFontSize}px ${FONT_FAMILY}`
   ctx.fillStyle = '#fafafa'
   ctx.textAlign = 'left'
   ctx.textBaseline = 'top'
 
-  const titleLines = wrapText(ctx, payload.title, contentW, 4)
+  const titleLines = wrapText(ctx, payload.title, contentW, hasProof ? 3 : 4)
   for (const line of titleLines) {
     ctx.fillText(line, contentX, cursorY)
     cursorY += titleLineHeight
@@ -383,35 +502,48 @@ function renderResolvedBetStory(
   ctx.restore()
 
   if (payload.creatorNickname) {
-    cursorY += 12
+    cursorY += hasProof ? 8 : 12
     ctx.save()
-    ctx.font = `600 26px ${FONT_FAMILY}`
+    ctx.font = `600 ${hasProof ? 24 : 26}px ${FONT_FAMILY}`
     ctx.fillStyle = '#a1a1aa'
     ctx.textAlign = 'left'
     ctx.textBaseline = 'top'
     ctx.fillText(`Propuesta por @${payload.creatorNickname}`, contentX, cursorY)
     ctx.restore()
-    cursorY += 54
+    cursorY += hasProof ? 42 : 54
   } else {
-    cursorY += 28
+    cursorY += hasProof ? 18 : 28
   }
 
   // Hero Winner Card
-  cursorY = Math.max(cursorY + 24, 690)
-  const winnerFontSize = payload.winnerLabel.length > 36 ? 48 : 58
-  const winnerLineHeight = Math.round(winnerFontSize * 1.22)
+  cursorY = hasProof ? cursorY + 20 : Math.max(cursorY + 24, 690)
+  const winnerFontSize = hasProof
+    ? payload.winnerLabel.length > 36
+      ? 40
+      : 48
+    : payload.winnerLabel.length > 36
+      ? 48
+      : 58
+  const winnerLineHeight = Math.round(winnerFontSize * (hasProof ? 1.2 : 1.22))
 
   ctx.save()
   ctx.font = `900 ${winnerFontSize}px ${FONT_FAMILY}`
-  const winnerLines = wrapText(ctx, payload.winnerLabel, contentW - 104, 3)
+  const winnerLines = wrapText(
+    ctx,
+    payload.winnerLabel,
+    contentW - 104,
+    hasProof ? 2 : 3
+  )
   ctx.restore()
 
-  const winnerCardH = 152 + winnerLines.length * winnerLineHeight + 52
+  const winnerCardH = hasProof
+    ? 106 + winnerLines.length * winnerLineHeight + 34
+    : 152 + winnerLines.length * winnerLineHeight + 52
 
   ctx.save()
   ctx.shadowColor = 'rgba(163, 230, 53, 0.22)'
   ctx.shadowBlur = 44
-  drawRoundedRect(ctx, contentX, cursorY, contentW, winnerCardH, 40)
+  drawRoundedRect(ctx, contentX, cursorY, contentW, winnerCardH, hasProof ? 36 : 40)
   const winnerGrad = ctx.createLinearGradient(
     contentX,
     cursorY,
@@ -426,7 +558,7 @@ function renderResolvedBetStory(
   ctx.restore()
 
   ctx.save()
-  drawRoundedRect(ctx, contentX, cursorY, contentW, winnerCardH, 40)
+  drawRoundedRect(ctx, contentX, cursorY, contentW, winnerCardH, hasProof ? 36 : 40)
   ctx.lineWidth = 3
   ctx.strokeStyle = 'rgba(163, 230, 53, 0.6)'
   ctx.stroke()
@@ -437,11 +569,11 @@ function renderResolvedBetStory(
     ? `🏆  OPCIÓN GANADORA (${payload.winnerOption})`
     : '🏆  OPCIÓN GANADORA'
   ctx.save()
-  ctx.font = `900 26px ${FONT_FAMILY}`
+  ctx.font = `900 ${hasProof ? 24 : 26}px ${FONT_FAMILY}`
   ctx.fillStyle = '#a3e635'
   ctx.textAlign = 'left'
   ctx.textBaseline = 'top'
-  ctx.fillText(winnerLabelText, contentX + 52, cursorY + 48)
+  ctx.fillText(winnerLabelText, contentX + 52, cursorY + (hasProof ? 36 : 48))
   ctx.restore()
 
   if (
@@ -450,20 +582,20 @@ function renderResolvedBetStory(
   ) {
     const pctText = `${payload.winnerPercent}% del bote`
     ctx.save()
-    ctx.font = `800 24px ${FONT_FAMILY}`
+    ctx.font = `800 ${hasProof ? 22 : 24}px ${FONT_FAMILY}`
     const pctW = Math.ceil(ctx.measureText(pctText).width + 44)
     ctx.restore()
     drawPill(
       ctx,
       contentX + contentW - 52 - pctW,
-      cursorY + 34,
+      cursorY + (hasProof ? 26 : 34),
       pctText,
       {
-        font: `800 24px ${FONT_FAMILY}`,
+        font: `800 ${hasProof ? 22 : 24}px ${FONT_FAMILY}`,
         textColor: '#09090b',
         bgColor: '#a3e635',
         borderColor: '#a3e635',
-        height: 50,
+        height: hasProof ? 44 : 50,
         paddingX: 22,
       }
     )
@@ -475,17 +607,27 @@ function renderResolvedBetStory(
   ctx.fillStyle = '#ecfccb'
   ctx.textAlign = 'left'
   ctx.textBaseline = 'top'
-  let winnerTextY = cursorY + 118
+  let winnerTextY = cursorY + (hasProof ? 94 : 118)
   for (const line of winnerLines) {
     ctx.fillText(line, contentX + 52, winnerTextY)
     winnerTextY += winnerLineHeight
   }
   ctx.restore()
 
-  cursorY += winnerCardH + 40
+  cursorY += winnerCardH + (hasProof ? 28 : 40)
+
+  const potCardH = hasProof ? 216 : 264
+
+  // Embedded Proof Image Frame (if available and loaded)
+  if (proofImage) {
+    const footerSafeBottom = 1624
+    const maxProofH = footerSafeBottom - potCardH - 28 - cursorY
+    const proofH = Math.min(540, Math.max(260, maxProofH))
+    drawCoverImage(ctx, proofImage, contentX, cursorY, contentW, proofH, 36)
+    cursorY += proofH + 28
+  }
 
   // Total Pot Card
-  const potCardH = 264
   ctx.save()
   drawRoundedRect(ctx, contentX, cursorY, contentW, potCardH, 36)
   ctx.fillStyle = 'rgba(24, 24, 27, 0.92)'
@@ -495,22 +637,30 @@ function renderResolvedBetStory(
   ctx.stroke()
 
   // Left lime accent bar
-  drawRoundedRect(ctx, contentX + 28, cursorY + 44, 10, potCardH - 88, 5)
+  const barInsetY = hasProof ? 34 : 44
+  drawRoundedRect(
+    ctx,
+    contentX + 28,
+    cursorY + barInsetY,
+    10,
+    potCardH - barInsetY * 2,
+    5
+  )
   ctx.fillStyle = '#a3e635'
   ctx.fill()
 
   ctx.textAlign = 'left'
   ctx.textBaseline = 'top'
   ctx.fillStyle = '#a1a1aa'
-  ctx.font = `800 26px ${FONT_FAMILY}`
-  ctx.fillText('BOTE TOTAL EN JUEGO', contentX + 68, cursorY + 48)
+  ctx.font = `800 ${hasProof ? 24 : 26}px ${FONT_FAMILY}`
+  ctx.fillText('BOTE TOTAL EN JUEGO', contentX + 68, cursorY + (hasProof ? 34 : 48))
 
   ctx.fillStyle = '#a3e635'
-  ctx.font = `900 84px ${FONT_FAMILY}`
+  ctx.font = `900 ${hasProof ? 72 : 84}px ${FONT_FAMILY}`
   ctx.fillText(
     `${payload.totalPot.toLocaleString('es-ES')} 🪙`,
     contentX + 68,
-    cursorY + 100
+    cursorY + (hasProof ? 76 : 100)
   )
 
   if (typeof payload.participantCount === 'number' && payload.participantCount > 0) {
@@ -519,8 +669,8 @@ function renderResolvedBetStory(
         ? '1 colega se empirró'
         : `${payload.participantCount} colegas se empirraron`
     ctx.fillStyle = '#d4d4d8'
-    ctx.font = `600 26px ${FONT_FAMILY}`
-    ctx.fillText(`👥  ${label}`, contentX + 68, cursorY + 204)
+    ctx.font = `600 ${hasProof ? 24 : 26}px ${FONT_FAMILY}`
+    ctx.fillText(`👥  ${label}`, contentX + 68, cursorY + (hasProof ? 162 : 204))
   }
   ctx.restore()
 
@@ -767,25 +917,49 @@ export async function generateStoryCardPng(payload: StoryCardPayload): Promise<{
     throw new Error('No se pudo inicializar el lienzo para generar la imagen')
   }
 
+  const exportCanvasBlob = (targetCanvas: HTMLCanvasElement) =>
+    new Promise<Blob>((resolve, reject) => {
+      try {
+        targetCanvas.toBlob(
+          (result) => {
+            if (result) {
+              resolve(result)
+            } else {
+              reject(new Error('No se pudo exportar la tarjeta en formato PNG'))
+            }
+          },
+          'image/png',
+          1
+        )
+      } catch (err) {
+        reject(err)
+      }
+    })
+
+  let blob: Blob
   if (payload.kind === 'resolved-bet') {
-    renderResolvedBetStory(ctx, payload)
+    const proofImage = payload.proofImageUrl
+      ? await loadStoryImage(payload.proofImageUrl)
+      : null
+    renderResolvedBetStory(ctx, payload, proofImage)
+    try {
+      blob = await exportCanvasBlob(canvas)
+    } catch {
+      // Fallback silencioso sin foto si el canvas quedó marcado por CORS
+      const fallbackCanvas = document.createElement('canvas')
+      fallbackCanvas.width = STORY_WIDTH
+      fallbackCanvas.height = STORY_HEIGHT
+      const fallbackCtx = fallbackCanvas.getContext('2d')
+      if (!fallbackCtx) {
+        throw new Error('No se pudo exportar la tarjeta en formato PNG')
+      }
+      renderResolvedBetStory(fallbackCtx, payload, null)
+      blob = await exportCanvasBlob(fallbackCanvas)
+    }
   } else {
     renderWeeklyPodiumStory(ctx, payload)
+    blob = await exportCanvasBlob(canvas)
   }
-
-  const blob = await new Promise<Blob>((resolve, reject) => {
-    canvas.toBlob(
-      (result) => {
-        if (result) {
-          resolve(result)
-        } else {
-          reject(new Error('No se pudo exportar la tarjeta en formato PNG'))
-        }
-      },
-      'image/png',
-      1
-    )
-  })
 
   if (payload.kind === 'resolved-bet') {
     return {

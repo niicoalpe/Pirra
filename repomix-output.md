@@ -37,14 +37,9 @@ The content is organized as follows:
 public/
   apple-touch-icon.png
   favicon.svg
-  icons.svg
   pwa-192x192.png
   pwa-512x512.png
 src/
-  assets/
-    hero.png
-    react.svg
-    vite.svg
   components/
     AuthScreen.tsx
     BetCard.tsx
@@ -58,6 +53,7 @@ src/
     RankingTab.tsx
     ResolveBetModal.tsx
     ShareCardButton.tsx
+    Toast.tsx
   hooks/
     useGroupBets.ts
     useGroupRanking.ts
@@ -71,13 +67,15 @@ src/
     supabase.ts
   types/
     database.ts
-  App.css
   App.tsx
   index.css
   main.tsx
   sw.ts
   vite-env.d.ts
 supabase/
+  .temp/
+    cli-latest
+    linked-project.json
   functions/
     send-push/
       index.ts
@@ -87,6 +85,7 @@ supabase/
     003_weekly_stake_and_fixes.sql
     004_bet_reactions.sql
     005_push_subscriptions.sql
+    006_fix_timezone_week_reset.sql
 .env.example
 .gitignore
 .oxlintrc.json
@@ -102,269 +101,6 @@ vite.config.ts
 
 # Files
 
-## File: supabase/functions/send-push/index.ts
-````typescript
-/**
- * Supabase Edge Function: send-push
- * Envía notificaciones Web Push a los miembros de un grupo excluyendo al autor de la acción.
- *
- * Comandos para configurar secretos y desplegar:
- *   supabase secrets set VAPID_PUBLIC_KEY="<tu_vapid_public_key>" VAPID_PRIVATE_KEY="<tu_vapid_private_key>" VAPID_SUBJECT="mailto:soporte@pirra.app"
- *   supabase functions deploy send-push
- *
- * Nota: SUPABASE_URL y SUPABASE_SERVICE_ROLE_KEY están disponibles automáticamente en el entorno de Supabase Edge Functions.
- */
-
-import { createClient } from 'npm:@supabase/supabase-js@2'
-import webpush from 'npm:web-push'
-
-const corsHeaders: Record<string, string> = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers':
-    'authorization, x-client-info, apikey, content-type',
-  'Access-Control-Allow-Methods': 'POST, OPTIONS',
-}
-
-interface SendPushRequestBody {
-  group_id?: unknown
-  exclude_user_id?: unknown
-  title?: unknown
-  body?: unknown
-  url?: unknown
-}
-
-interface GroupMemberRow {
-  user_id: string
-}
-
-interface PushSubscriptionRow {
-  id: string
-  user_id: string
-  endpoint: string
-  p256dh: string
-  auth: string
-}
-
-function cleanEnvValue(value: string | undefined): string {
-  if (!value) return ''
-  return value.trim().replace(/^["']|["']$/g, '')
-}
-
-function jsonResponse(data: Record<string, unknown>, status = 200): Response {
-  return new Response(JSON.stringify(data), {
-    status,
-    headers: {
-      ...corsHeaders,
-      'Content-Type': 'application/json',
-    },
-  })
-}
-
-function getErrorStatusCode(reason: unknown): number | null {
-  if (typeof reason !== 'object' || reason === null) {
-    return null
-  }
-  if ('statusCode' in reason && typeof reason.statusCode === 'number') {
-    return reason.statusCode
-  }
-  if ('status' in reason && typeof reason.status === 'number') {
-    return reason.status
-  }
-  return null
-}
-
-const vapidPublicKey = cleanEnvValue(Deno.env.get('VAPID_PUBLIC_KEY'))
-const vapidPrivateKey = cleanEnvValue(Deno.env.get('VAPID_PRIVATE_KEY'))
-const vapidSubject =
-  cleanEnvValue(Deno.env.get('VAPID_SUBJECT')) || 'mailto:soporte@pirra.app'
-
-if (vapidPublicKey && vapidPrivateKey) {
-  webpush.setVapidDetails(vapidSubject, vapidPublicKey, vapidPrivateKey)
-}
-
-Deno.serve(async (req: Request): Promise<Response> => {
-  if (req.method === 'OPTIONS') {
-    return new Response('ok', { headers: corsHeaders })
-  }
-
-  if (req.method !== 'POST') {
-    return jsonResponse({ error: 'Método no permitido. Usa POST.' }, 405)
-  }
-
-  if (!vapidPublicKey || !vapidPrivateKey) {
-    return jsonResponse(
-      {
-        error:
-          'Faltan VAPID_PUBLIC_KEY o VAPID_PRIVATE_KEY en las variables de entorno.',
-      },
-      500
-    )
-  }
-
-  const supabaseUrl = cleanEnvValue(Deno.env.get('SUPABASE_URL'))
-  const supabaseServiceRoleKey = cleanEnvValue(
-    Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')
-  )
-
-  if (!supabaseUrl || !supabaseServiceRoleKey) {
-    return jsonResponse(
-      {
-        error:
-          'Faltan SUPABASE_URL o SUPABASE_SERVICE_ROLE_KEY en el entorno de la función.',
-      },
-      500
-    )
-  }
-
-  let rawBody: SendPushRequestBody
-  try {
-    rawBody = (await req.json()) as SendPushRequestBody
-  } catch {
-    return jsonResponse({ error: 'El cuerpo de la petición no es un JSON válido.' }, 400)
-  }
-
-  const groupId =
-    typeof rawBody.group_id === 'string' ? rawBody.group_id.trim() : ''
-  const excludeUserId =
-    typeof rawBody.exclude_user_id === 'string' &&
-    rawBody.exclude_user_id.trim().length > 0
-      ? rawBody.exclude_user_id.trim()
-      : null
-  const title = typeof rawBody.title === 'string' ? rawBody.title.trim() : ''
-  const body = typeof rawBody.body === 'string' ? rawBody.body.trim() : ''
-  const url =
-    typeof rawBody.url === 'string' && rawBody.url.trim().length > 0
-      ? rawBody.url.trim()
-      : '/'
-
-  if (!groupId || !title || !body) {
-    return jsonResponse(
-      { error: 'Los campos group_id, title y body son obligatorios.' },
-      400
-    )
-  }
-
-  const supabaseAdmin = createClient(supabaseUrl, supabaseServiceRoleKey, {
-    auth: {
-      persistSession: false,
-      autoRefreshToken: false,
-    },
-  })
-
-  // 1. Obtener miembros del grupo excluyendo a quien disparó la acción
-  let membersQuery = supabaseAdmin
-    .from('group_members')
-    .select('user_id')
-    .eq('group_id', groupId)
-
-  if (excludeUserId) {
-    membersQuery = membersQuery.neq('user_id', excludeUserId)
-  }
-
-  const { data: memberRows, error: membersError } = await membersQuery
-
-  if (membersError) {
-    console.error('Error al obtener miembros del grupo:', membersError.message)
-    return jsonResponse({ error: membersError.message }, 500)
-  }
-
-  const recipientUserIds = [
-    ...new Set(
-      ((memberRows ?? []) as GroupMemberRow[])
-        .map((row) => row.user_id)
-        .filter(Boolean)
-    ),
-  ]
-
-  if (recipientUserIds.length === 0) {
-    return jsonResponse({ sent: 0, failed: 0, removed: 0 })
-  }
-
-  // 2. Obtener suscripciones push de los destinatarios
-  const { data: subscriptionRows, error: subscriptionsError } =
-    await supabaseAdmin
-      .from('push_subscriptions')
-      .select('id, user_id, endpoint, p256dh, auth')
-      .in('user_id', recipientUserIds)
-
-  if (subscriptionsError) {
-    console.error(
-      'Error al obtener suscripciones push:',
-      subscriptionsError.message
-    )
-    return jsonResponse({ error: subscriptionsError.message }, 500)
-  }
-
-  const subscriptions = (subscriptionRows ?? []) as PushSubscriptionRow[]
-  if (subscriptions.length === 0) {
-    return jsonResponse({ sent: 0, failed: 0, removed: 0 })
-  }
-
-  // 3. Enviar notificaciones Web Push en paralelo
-  const notificationPayload = JSON.stringify({ title, body, url })
-
-  const results = await Promise.allSettled(
-    subscriptions.map((sub) =>
-      webpush.sendNotification(
-        {
-          endpoint: sub.endpoint,
-          keys: {
-            p256dh: sub.p256dh,
-            auth: sub.auth,
-          },
-        },
-        notificationPayload
-      )
-    )
-  )
-
-  let sent = 0
-  let failed = 0
-  const expiredSubscriptionIds: string[] = []
-
-  results.forEach((result, index) => {
-    if (result.status === 'fulfilled') {
-      sent += 1
-      return
-    }
-
-    failed += 1
-    const statusCode = getErrorStatusCode(result.reason)
-
-    // 410 Gone o 404 Not Found indican que el endpoint ya no es válido
-    if (statusCode === 410 || statusCode === 404) {
-      expiredSubscriptionIds.push(subscriptions[index].id)
-    } else {
-      console.error(
-        `Fallo al enviar push a suscripción ${subscriptions[index].id}:`,
-        result.reason
-      )
-    }
-  })
-
-  // 4. Limpiar suscripciones obsoletas (410 / 404)
-  if (expiredSubscriptionIds.length > 0) {
-    const { error: deleteError } = await supabaseAdmin
-      .from('push_subscriptions')
-      .delete()
-      .in('id', expiredSubscriptionIds)
-
-    if (deleteError) {
-      console.error(
-        'Error al eliminar suscripciones expiradas:',
-        deleteError.message
-      )
-    }
-  }
-
-  return jsonResponse({
-    sent,
-    failed,
-    removed: expiredSubscriptionIds.length,
-  })
-})
-````
-
 ## File: public/favicon.svg
 ````xml
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
@@ -376,44 +112,6 @@ Deno.serve(async (req: Request): Promise<Response> => {
   />
   <circle cx="364" cy="348" r="28" fill="#f43f5e" />
 </svg>
-````
-
-## File: public/icons.svg
-````xml
-<svg xmlns="http://www.w3.org/2000/svg">
-  <symbol id="bluesky-icon" viewBox="0 0 16 17">
-    <g clip-path="url(#bluesky-clip)"><path fill="#08060d" d="M7.75 7.735c-.693-1.348-2.58-3.86-4.334-5.097-1.68-1.187-2.32-.981-2.74-.79C.188 2.065.1 2.812.1 3.251s.241 3.602.398 4.13c.52 1.744 2.367 2.333 4.07 2.145-2.495.37-4.71 1.278-1.805 4.512 3.196 3.309 4.38-.71 4.987-2.746.608 2.036 1.307 5.91 4.93 2.746 2.72-2.746.747-4.143-1.747-4.512 1.702.189 3.55-.4 4.07-2.145.156-.528.397-3.691.397-4.13s-.088-1.186-.575-1.406c-.42-.19-1.06-.395-2.741.79-1.755 1.24-3.64 3.752-4.334 5.099"/></g>
-    <defs><clipPath id="bluesky-clip"><path fill="#fff" d="M.1.85h15.3v15.3H.1z"/></clipPath></defs>
-  </symbol>
-  <symbol id="discord-icon" viewBox="0 0 20 19">
-    <path fill="#08060d" d="M16.224 3.768a14.5 14.5 0 0 0-3.67-1.153c-.158.286-.343.67-.47.976a13.5 13.5 0 0 0-4.067 0c-.128-.306-.317-.69-.476-.976A14.4 14.4 0 0 0 3.868 3.77C1.546 7.28.916 10.703 1.231 14.077a14.7 14.7 0 0 0 4.5 2.306q.545-.748.965-1.587a9.5 9.5 0 0 1-1.518-.74q.191-.14.372-.293c2.927 1.369 6.107 1.369 8.999 0q.183.152.372.294-.723.437-1.52.74.418.838.963 1.588a14.6 14.6 0 0 0 4.504-2.308c.37-3.911-.63-7.302-2.644-10.309m-9.13 8.234c-.878 0-1.599-.82-1.599-1.82 0-.998.705-1.82 1.6-1.82.894 0 1.614.82 1.599 1.82.001 1-.705 1.82-1.6 1.82m5.91 0c-.878 0-1.599-.82-1.599-1.82 0-.998.705-1.82 1.6-1.82.893 0 1.614.82 1.599 1.82 0 1-.706 1.82-1.6 1.82"/>
-  </symbol>
-  <symbol id="documentation-icon" viewBox="0 0 21 20">
-    <path fill="none" stroke="#aa3bff" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.35" d="m15.5 13.333 1.533 1.322c.645.555.967.833.967 1.178s-.322.623-.967 1.179L15.5 18.333m-3.333-5-1.534 1.322c-.644.555-.966.833-.966 1.178s.322.623.966 1.179l1.534 1.321"/>
-    <path fill="none" stroke="#aa3bff" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.35" d="M17.167 10.836v-4.32c0-1.41 0-2.117-.224-2.68-.359-.906-1.118-1.621-2.08-1.96-.599-.21-1.349-.21-2.848-.21-2.623 0-3.935 0-4.983.369-1.684.591-3.013 1.842-3.641 3.428C3 6.449 3 7.684 3 10.154v2.122c0 2.558 0 3.838.706 4.726q.306.383.713.671c.76.536 1.79.64 3.581.66"/>
-    <path fill="none" stroke="#aa3bff" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.35" d="M3 10a2.78 2.78 0 0 1 2.778-2.778c.555 0 1.209.097 1.748-.047.48-.129.854-.503.982-.982.145-.54.048-1.194.048-1.749a2.78 2.78 0 0 1 2.777-2.777"/>
-  </symbol>
-  <symbol id="github-icon" viewBox="0 0 19 19">
-    <path fill="#08060d" fill-rule="evenodd" d="M9.356 1.85C5.05 1.85 1.57 5.356 1.57 9.694a7.84 7.84 0 0 0 5.324 7.44c.387.079.528-.168.528-.376 0-.182-.013-.805-.013-1.454-2.165.467-2.616-.935-2.616-.935-.349-.91-.864-1.143-.864-1.143-.71-.48.051-.48.051-.48.787.051 1.2.805 1.2.805.695 1.194 1.817.857 2.268.649.064-.507.27-.857.49-1.052-1.728-.182-3.545-.857-3.545-3.87 0-.857.31-1.558.8-2.104-.078-.195-.349-1 .077-2.078 0 0 .657-.208 2.14.805a7.5 7.5 0 0 1 1.946-.26c.657 0 1.328.092 1.946.26 1.483-1.013 2.14-.805 2.14-.805.426 1.078.155 1.883.078 2.078.502.546.799 1.247.799 2.104 0 3.013-1.818 3.675-3.558 3.87.284.247.528.714.528 1.454 0 1.052-.012 1.896-.012 2.156 0 .208.142.455.528.377a7.84 7.84 0 0 0 5.324-7.441c.013-4.338-3.48-7.844-7.773-7.844" clip-rule="evenodd"/>
-  </symbol>
-  <symbol id="social-icon" viewBox="0 0 20 20">
-    <path fill="none" stroke="#aa3bff" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.35" d="M12.5 6.667a4.167 4.167 0 1 0-8.334 0 4.167 4.167 0 0 0 8.334 0"/>
-    <path fill="none" stroke="#aa3bff" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.35" d="M2.5 16.667a5.833 5.833 0 0 1 8.75-5.053m3.837.474.513 1.035c.07.144.257.282.414.309l.93.155c.596.1.736.536.307.965l-.723.73a.64.64 0 0 0-.152.531l.207.903c.164.715-.213.991-.84.618l-.872-.52a.63.63 0 0 0-.577 0l-.872.52c-.624.373-1.003.094-.84-.618l.207-.903a.64.64 0 0 0-.152-.532l-.723-.729c-.426-.43-.289-.864.306-.964l.93-.156a.64.64 0 0 0 .412-.31l.513-1.034c.28-.562.735-.562 1.012 0"/>
-  </symbol>
-  <symbol id="x-icon" viewBox="0 0 19 19">
-    <path fill="#08060d" fill-rule="evenodd" d="M1.893 1.98c.052.072 1.245 1.769 2.653 3.77l2.892 4.114c.183.261.333.48.333.486s-.068.089-.152.183l-.522.593-.765.867-3.597 4.087c-.375.426-.734.834-.798.905a1 1 0 0 0-.118.148c0 .01.236.017.664.017h.663l.729-.83c.4-.457.796-.906.879-.999a692 692 0 0 0 1.794-2.038c.034-.037.301-.34.594-.675l.551-.624.345-.392a7 7 0 0 1 .34-.374c.006 0 .93 1.306 2.052 2.903l2.084 2.965.045.063h2.275c1.87 0 2.273-.003 2.266-.021-.008-.02-1.098-1.572-3.894-5.547-2.013-2.862-2.28-3.246-2.273-3.266.008-.019.282-.332 2.085-2.38l2-2.274 1.567-1.782c.022-.028-.016-.03-.65-.03h-.674l-.3.342a871 871 0 0 1-1.782 2.025c-.067.075-.405.458-.75.852a100 100 0 0 1-.803.91c-.148.172-.299.344-.99 1.127-.304.343-.32.358-.345.327-.015-.019-.904-1.282-1.976-2.808L6.365 1.85H1.8zm1.782.91 8.078 11.294c.772 1.08 1.413 1.973 1.425 1.984.016.017.241.02 1.05.017l1.03-.004-2.694-3.766L7.796 5.75 5.722 2.852l-1.039-.004-1.039-.004z" clip-rule="evenodd"/>
-  </symbol>
-</svg>
-````
-
-## File: src/assets/react.svg
-````xml
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" aria-hidden="true" role="img" class="iconify iconify--logos" width="35.93" height="32" preserveAspectRatio="xMidYMid meet" viewBox="0 0 256 228"><path fill="#00D8FF" d="M210.483 73.824a171.49 171.49 0 0 0-8.24-2.597c.465-1.9.893-3.777 1.273-5.621c6.238-30.281 2.16-54.676-11.769-62.708c-13.355-7.7-35.196.329-57.254 19.526a171.23 171.23 0 0 0-6.375 5.848a155.866 155.866 0 0 0-4.241-3.917C100.759 3.829 77.587-4.822 63.673 3.233C50.33 10.957 46.379 33.89 51.995 62.588a170.974 170.974 0 0 0 1.892 8.48c-3.28.932-6.445 1.924-9.474 2.98C17.309 83.498 0 98.307 0 113.668c0 15.865 18.582 31.778 46.812 41.427a145.52 145.52 0 0 0 6.921 2.165a167.467 167.467 0 0 0-2.01 9.138c-5.354 28.2-1.173 50.591 12.134 58.266c13.744 7.926 36.812-.22 59.273-19.855a145.567 145.567 0 0 0 5.342-4.923a168.064 168.064 0 0 0 6.92 6.314c21.758 18.722 43.246 26.282 56.54 18.586c13.731-7.949 18.194-32.003 12.4-61.268a145.016 145.016 0 0 0-1.535-6.842c1.62-.48 3.21-.974 4.76-1.488c29.348-9.723 48.443-25.443 48.443-41.52c0-15.417-17.868-30.326-45.517-39.844Zm-6.365 70.984c-1.4.463-2.836.91-4.3 1.345c-3.24-10.257-7.612-21.163-12.963-32.432c5.106-11 9.31-21.767 12.459-31.957c2.619.758 5.16 1.557 7.61 2.4c23.69 8.156 38.14 20.213 38.14 29.504c0 9.896-15.606 22.743-40.946 31.14Zm-10.514 20.834c2.562 12.94 2.927 24.64 1.23 33.787c-1.524 8.219-4.59 13.698-8.382 15.893c-8.067 4.67-25.32-1.4-43.927-17.412a156.726 156.726 0 0 1-6.437-5.87c7.214-7.889 14.423-17.06 21.459-27.246c12.376-1.098 24.068-2.894 34.671-5.345a134.17 134.17 0 0 1 1.386 6.193ZM87.276 214.515c-7.882 2.783-14.16 2.863-17.955.675c-8.075-4.657-11.432-22.636-6.853-46.752a156.923 156.923 0 0 1 1.869-8.499c10.486 2.32 22.093 3.988 34.498 4.994c7.084 9.967 14.501 19.128 21.976 27.15a134.668 134.668 0 0 1-4.877 4.492c-9.933 8.682-19.886 14.842-28.658 17.94ZM50.35 144.747c-12.483-4.267-22.792-9.812-29.858-15.863c-6.35-5.437-9.555-10.836-9.555-15.216c0-9.322 13.897-21.212 37.076-29.293c2.813-.98 5.757-1.905 8.812-2.773c3.204 10.42 7.406 21.315 12.477 32.332c-5.137 11.18-9.399 22.249-12.634 32.792a134.718 134.718 0 0 1-6.318-1.979Zm12.378-84.26c-4.811-24.587-1.616-43.134 6.425-47.789c8.564-4.958 27.502 2.111 47.463 19.835a144.318 144.318 0 0 1 3.841 3.545c-7.438 7.987-14.787 17.08-21.808 26.988c-12.04 1.116-23.565 2.908-34.161 5.309a160.342 160.342 0 0 1-1.76-7.887Zm110.427 27.268a347.8 347.8 0 0 0-7.785-12.803c8.168 1.033 15.994 2.404 23.343 4.08c-2.206 7.072-4.956 14.465-8.193 22.045a381.151 381.151 0 0 0-7.365-13.322Zm-45.032-43.861c5.044 5.465 10.096 11.566 15.065 18.186a322.04 322.04 0 0 0-30.257-.006c4.974-6.559 10.069-12.652 15.192-18.18ZM82.802 87.83a323.167 323.167 0 0 0-7.227 13.238c-3.184-7.553-5.909-14.98-8.134-22.152c7.304-1.634 15.093-2.97 23.209-3.984a321.524 321.524 0 0 0-7.848 12.897Zm8.081 65.352c-8.385-.936-16.291-2.203-23.593-3.793c2.26-7.3 5.045-14.885 8.298-22.6a321.187 321.187 0 0 0 7.257 13.246c2.594 4.48 5.28 8.868 8.038 13.147Zm37.542 31.03c-5.184-5.592-10.354-11.779-15.403-18.433c4.902.192 9.899.29 14.978.29c5.218 0 10.376-.117 15.453-.343c-4.985 6.774-10.018 12.97-15.028 18.486Zm52.198-57.817c3.422 7.8 6.306 15.345 8.596 22.52c-7.422 1.694-15.436 3.058-23.88 4.071a382.417 382.417 0 0 0 7.859-13.026a347.403 347.403 0 0 0 7.425-13.565Zm-16.898 8.101a358.557 358.557 0 0 1-12.281 19.815a329.4 329.4 0 0 1-23.444.823c-7.967 0-15.716-.248-23.178-.732a310.202 310.202 0 0 1-12.513-19.846h.001a307.41 307.41 0 0 1-10.923-20.627a310.278 310.278 0 0 1 10.89-20.637l-.001.001a307.318 307.318 0 0 1 12.413-19.761c7.613-.576 15.42-.876 23.31-.876H128c7.926 0 15.743.303 23.354.883a329.357 329.357 0 0 1 12.335 19.695a358.489 358.489 0 0 1 11.036 20.54a329.472 329.472 0 0 1-11 20.722Zm22.56-122.124c8.572 4.944 11.906 24.881 6.52 51.026c-.344 1.668-.73 3.367-1.15 5.09c-10.622-2.452-22.155-4.275-34.23-5.408c-7.034-10.017-14.323-19.124-21.64-27.008a160.789 160.789 0 0 1 5.888-5.4c18.9-16.447 36.564-22.941 44.612-18.3ZM128 90.808c12.625 0 22.86 10.235 22.86 22.86s-10.235 22.86-22.86 22.86s-22.86-10.235-22.86-22.86s10.235-22.86 22.86-22.86Z"></path></svg>
-````
-
-## File: src/assets/vite.svg
-````xml
-<svg xmlns="http://www.w3.org/2000/svg" width="77" height="47" fill="none" aria-labelledby="vite-logo-title" viewBox="0 0 77 47"><title id="vite-logo-title">Vite</title><style>.parenthesis{fill:#000}@media (prefers-color-scheme:dark){.parenthesis{fill:#fff}}</style><path fill="#9135ff" d="M40.151 45.71c-.663.844-2.02.374-2.02-.699V34.708a2.26 2.26 0 0 0-2.262-2.262H24.493c-.92 0-1.457-1.04-.92-1.788l7.479-10.471c1.07-1.498 0-3.578-1.842-3.578H15.443c-.92 0-1.456-1.04-.92-1.788l9.696-13.576c.213-.297.556-.474.92-.474h28.894c.92 0 1.456 1.04.92 1.788l-7.48 10.472c-1.07 1.497 0 3.578 1.842 3.578h11.376c.944 0 1.474 1.087.89 1.83L40.153 45.712z"/><mask id="a" width="48" height="47" x="14" y="0" maskUnits="userSpaceOnUse" style="mask-type:alpha"><path fill="#000" d="M40.047 45.71c-.663.843-2.02.374-2.02-.699V34.708a2.26 2.26 0 0 0-2.262-2.262H24.389c-.92 0-1.457-1.04-.92-1.788l7.479-10.472c1.07-1.497 0-3.578-1.842-3.578H15.34c-.92 0-1.456-1.04-.92-1.788l9.696-13.575c.213-.297.556-.474.92-.474H53.93c.92 0 1.456 1.04.92 1.788L47.37 13.03c-1.07 1.498 0 3.578 1.842 3.578h11.376c.944 0 1.474 1.088.89 1.831L40.049 45.712z"/></mask><g mask="url(#a)"><g filter="url(#b)"><ellipse cx="5.508" cy="14.704" fill="#eee6ff" rx="5.508" ry="14.704" transform="rotate(269.814 20.96 11.29)scale(-1 1)"/></g><g filter="url(#c)"><ellipse cx="10.399" cy="29.851" fill="#eee6ff" rx="10.399" ry="29.851" transform="rotate(89.814 -16.902 -8.275)scale(1 -1)"/></g><g filter="url(#d)"><ellipse cx="5.508" cy="30.487" fill="#8900ff" rx="5.508" ry="30.487" transform="rotate(89.814 -19.197 -7.127)scale(1 -1)"/></g><g filter="url(#e)"><ellipse cx="5.508" cy="30.599" fill="#8900ff" rx="5.508" ry="30.599" transform="rotate(89.814 -25.928 4.177)scale(1 -1)"/></g><g filter="url(#f)"><ellipse cx="5.508" cy="30.599" fill="#8900ff" rx="5.508" ry="30.599" transform="rotate(89.814 -25.738 5.52)scale(1 -1)"/></g><g filter="url(#g)"><ellipse cx="14.072" cy="22.078" fill="#eee6ff" rx="14.072" ry="22.078" transform="rotate(93.35 31.245 55.578)scale(-1 1)"/></g><g filter="url(#h)"><ellipse cx="3.47" cy="21.501" fill="#8900ff" rx="3.47" ry="21.501" transform="rotate(89.009 35.419 55.202)scale(-1 1)"/></g><g filter="url(#i)"><ellipse cx="3.47" cy="21.501" fill="#8900ff" rx="3.47" ry="21.501" transform="rotate(89.009 35.419 55.202)scale(-1 1)"/></g><g filter="url(#j)"><ellipse cx="14.592" cy="9.743" fill="#8900ff" rx="4.407" ry="29.108" transform="rotate(39.51 14.592 9.743)"/></g><g filter="url(#k)"><ellipse cx="61.728" cy="-5.321" fill="#8900ff" rx="4.407" ry="29.108" transform="rotate(37.892 61.728 -5.32)"/></g><g filter="url(#l)"><ellipse cx="55.618" cy="7.104" fill="#00c2ff" rx="5.971" ry="9.665" transform="rotate(37.892 55.618 7.104)"/></g><g filter="url(#m)"><ellipse cx="12.326" cy="39.103" fill="#8900ff" rx="4.407" ry="29.108" transform="rotate(37.892 12.326 39.103)"/></g><g filter="url(#n)"><ellipse cx="12.326" cy="39.103" fill="#8900ff" rx="4.407" ry="29.108" transform="rotate(37.892 12.326 39.103)"/></g><g filter="url(#o)"><ellipse cx="49.857" cy="30.678" fill="#8900ff" rx="4.407" ry="29.108" transform="rotate(37.892 49.857 30.678)"/></g><g filter="url(#p)"><ellipse cx="52.623" cy="33.171" fill="#00c2ff" rx="5.971" ry="15.297" transform="rotate(37.892 52.623 33.17)"/></g></g><path d="M6.919 0c-9.198 13.166-9.252 33.575 0 46.789h6.215c-9.25-13.214-9.196-33.623 0-46.789zm62.424 0h-6.215c9.198 13.166 9.252 33.575 0 46.789h6.215c9.25-13.214 9.196-33.623 0-46.789" class="parenthesis"/><defs><filter id="b" width="60.045" height="41.654" x="-5.564" y="16.92" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse"><feFlood flood-opacity="0" result="BackgroundImageFix"/><feBlend in="SourceGraphic" in2="BackgroundImageFix" result="shape"/><feGaussianBlur result="effect1_foregroundBlur_2002_17286" stdDeviation="7.659"/></filter><filter id="c" width="90.34" height="51.437" x="-40.407" y="-6.762" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse"><feFlood flood-opacity="0" result="BackgroundImageFix"/><feBlend in="SourceGraphic" in2="BackgroundImageFix" result="shape"/><feGaussianBlur result="effect1_foregroundBlur_2002_17286" stdDeviation="7.659"/></filter><filter id="d" width="79.355" height="29.4" x="-35.435" y="2.801" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse"><feFlood flood-opacity="0" result="BackgroundImageFix"/><feBlend in="SourceGraphic" in2="BackgroundImageFix" result="shape"/><feGaussianBlur result="effect1_foregroundBlur_2002_17286" stdDeviation="4.596"/></filter><filter id="e" width="79.579" height="29.4" x="-30.84" y="20.8" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse"><feFlood flood-opacity="0" result="BackgroundImageFix"/><feBlend in="SourceGraphic" in2="BackgroundImageFix" result="shape"/><feGaussianBlur result="effect1_foregroundBlur_2002_17286" stdDeviation="4.596"/></filter><filter id="f" width="79.579" height="29.4" x="-29.307" y="21.949" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse"><feFlood flood-opacity="0" result="BackgroundImageFix"/><feBlend in="SourceGraphic" in2="BackgroundImageFix" result="shape"/><feGaussianBlur result="effect1_foregroundBlur_2002_17286" stdDeviation="4.596"/></filter><filter id="g" width="74.749" height="58.852" x="29.961" y="-17.13" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse"><feFlood flood-opacity="0" result="BackgroundImageFix"/><feBlend in="SourceGraphic" in2="BackgroundImageFix" result="shape"/><feGaussianBlur result="effect1_foregroundBlur_2002_17286" stdDeviation="7.659"/></filter><filter id="h" width="61.377" height="25.362" x="37.754" y="3.055" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse"><feFlood flood-opacity="0" result="BackgroundImageFix"/><feBlend in="SourceGraphic" in2="BackgroundImageFix" result="shape"/><feGaussianBlur result="effect1_foregroundBlur_2002_17286" stdDeviation="4.596"/></filter><filter id="i" width="61.377" height="25.362" x="37.754" y="3.055" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse"><feFlood flood-opacity="0" result="BackgroundImageFix"/><feBlend in="SourceGraphic" in2="BackgroundImageFix" result="shape"/><feGaussianBlur result="effect1_foregroundBlur_2002_17286" stdDeviation="4.596"/></filter><filter id="j" width="56.045" height="63.649" x="-13.43" y="-22.082" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse"><feFlood flood-opacity="0" result="BackgroundImageFix"/><feBlend in="SourceGraphic" in2="BackgroundImageFix" result="shape"/><feGaussianBlur result="effect1_foregroundBlur_2002_17286" stdDeviation="4.596"/></filter><filter id="k" width="54.814" height="64.646" x="34.321" y="-37.644" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse"><feFlood flood-opacity="0" result="BackgroundImageFix"/><feBlend in="SourceGraphic" in2="BackgroundImageFix" result="shape"/><feGaussianBlur result="effect1_foregroundBlur_2002_17286" stdDeviation="4.596"/></filter><filter id="l" width="33.541" height="35.313" x="38.847" y="-10.552" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse"><feFlood flood-opacity="0" result="BackgroundImageFix"/><feBlend in="SourceGraphic" in2="BackgroundImageFix" result="shape"/><feGaussianBlur result="effect1_foregroundBlur_2002_17286" stdDeviation="4.596"/></filter><filter id="m" width="54.814" height="64.646" x="-15.081" y="6.78" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse"><feFlood flood-opacity="0" result="BackgroundImageFix"/><feBlend in="SourceGraphic" in2="BackgroundImageFix" result="shape"/><feGaussianBlur result="effect1_foregroundBlur_2002_17286" stdDeviation="4.596"/></filter><filter id="n" width="54.814" height="64.646" x="-15.081" y="6.78" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse"><feFlood flood-opacity="0" result="BackgroundImageFix"/><feBlend in="SourceGraphic" in2="BackgroundImageFix" result="shape"/><feGaussianBlur result="effect1_foregroundBlur_2002_17286" stdDeviation="4.596"/></filter><filter id="o" width="54.814" height="64.646" x="22.45" y="-1.645" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse"><feFlood flood-opacity="0" result="BackgroundImageFix"/><feBlend in="SourceGraphic" in2="BackgroundImageFix" result="shape"/><feGaussianBlur result="effect1_foregroundBlur_2002_17286" stdDeviation="4.596"/></filter><filter id="p" width="39.409" height="43.623" x="32.919" y="11.36" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse"><feFlood flood-opacity="0" result="BackgroundImageFix"/><feBlend in="SourceGraphic" in2="BackgroundImageFix" result="shape"/><feGaussianBlur result="effect1_foregroundBlur_2002_17286" stdDeviation="4.596"/></filter></defs></svg>
 ````
 
 ## File: src/components/EmpirrarModal.tsx
@@ -716,335 +414,6 @@ export function EmpirrarModal({
           </button>
         </form>
       </div>
-    </div>
-  )
-}
-````
-
-## File: src/components/GroupOnboarding.tsx
-````typescript
-import { useState, type FormEvent } from 'react'
-import {
-  Users,
-  KeyRound,
-  PlusCircle,
-  Loader2,
-  LogOut,
-  X,
-  Coins,
-  Sparkles,
-} from 'lucide-react'
-import type { Group } from '../types/database'
-
-type OnboardingTab = 'create' | 'join'
-
-interface GroupOnboardingProps {
-  initialInviteCode: string | null
-  userEmail?: string
-  onCreateGroup: (name: string, nickname: string) => Promise<Group>
-  onJoinGroup: (inviteCode: string, nickname: string) => Promise<Group>
-  onSignOut?: () => Promise<void>
-  isModal?: boolean
-  onClose?: () => void
-}
-
-export function GroupOnboarding({
-  initialInviteCode,
-  userEmail,
-  onCreateGroup,
-  onJoinGroup,
-  onSignOut,
-  isModal = false,
-  onClose,
-}: GroupOnboardingProps) {
-  const [tab, setTab] = useState<OnboardingTab>(
-    initialInviteCode ? 'join' : 'create'
-  )
-  const [groupName, setGroupName] = useState('')
-  const [inviteCode, setInviteCode] = useState(initialInviteCode ?? '')
-  const [nickname, setNickname] = useState('')
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-
-  const handleSubmit = async (e: FormEvent) => {
-    e.preventDefault()
-    setError(null)
-
-    const trimmedNickname = nickname.trim()
-    if (!trimmedNickname) {
-      setError('Elige un apodo para que te reconozcan en el grupo.')
-      return
-    }
-
-    if (tab === 'create') {
-      const trimmedName = groupName.trim()
-      if (!trimmedName) {
-        setError('Escribe un nombre para tu grupo.')
-        return
-      }
-      setLoading(true)
-      try {
-        await onCreateGroup(trimmedName, trimmedNickname)
-        onClose?.()
-      } catch (err) {
-        setError(
-          err instanceof Error ? err.message : 'No se pudo crear el grupo.'
-        )
-      } finally {
-        setLoading(false)
-      }
-    } else {
-      const normalizedCode = inviteCode.trim().toUpperCase()
-      if (normalizedCode.length !== 6) {
-        setError('El código de invitación debe tener 6 caracteres.')
-        return
-      }
-      setLoading(true)
-      try {
-        await onJoinGroup(normalizedCode, trimmedNickname)
-        onClose?.()
-      } catch (err) {
-        setError(
-          err instanceof Error
-            ? err.message
-            : 'No se pudo unir al grupo con ese código.'
-        )
-      } finally {
-        setLoading(false)
-      }
-    }
-  }
-
-  const switchTab = (next: OnboardingTab) => {
-    setTab(next)
-    setError(null)
-  }
-
-  const card = (
-    <div className="w-full max-w-md space-y-5">
-      {!isModal && (
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-lime-400 text-zinc-950 font-black text-xl flex items-center justify-center shadow-[0_0_20px_rgba(163,230,53,0.35)]">
-              P
-            </div>
-            <div>
-              <div className="flex items-baseline gap-1.5">
-                <span className="text-lg font-black tracking-wider text-zinc-50">
-                  PIRRA
-                </span>
-                <span className="w-2 h-2 rounded-full bg-rose-500" />
-              </div>
-              {userEmail && (
-                <p className="text-[11px] text-zinc-500 truncate max-w-[180px]">
-                  {userEmail}
-                </p>
-              )}
-            </div>
-          </div>
-
-          {onSignOut && (
-            <button
-              type="button"
-              onClick={() => void onSignOut()}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 px-3 py-1.5 text-xs font-semibold text-zinc-400 hover:text-zinc-200 transition-colors"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              <span>Salir</span>
-            </button>
-          )}
-        </div>
-      )}
-
-      <div className="bg-zinc-900/95 border border-zinc-800/90 rounded-2xl p-5 shadow-2xl shadow-black/50 space-y-5">
-        <div className="flex items-start justify-between gap-3">
-          <div className="space-y-1">
-            <h2 className="text-lg font-black text-zinc-50">
-              {isModal
-                ? initialInviteCode
-                  ? 'Invitación a grupo'
-                  : 'Otro grupo'
-                : '¡Bienvenido a Pirra!'}
-            </h2>
-            <p className="text-xs text-zinc-400 leading-relaxed">
-              {isModal && initialInviteCode
-                ? 'Te han invitado a un grupo. Pon tu apodo y entra en 1 clic.'
-                : 'Crea un grupo nuevo con tus colegas o únete con un código de 6 letras.'}
-            </p>
-          </div>
-          {isModal && onClose && (
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Cerrar"
-              className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 transition-colors"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          )}
-        </div>
-
-        {initialInviteCode && (
-          <div className="rounded-xl bg-lime-400/10 border border-lime-400/30 px-3.5 py-2.5 flex items-center gap-2.5">
-            <Sparkles className="w-4 h-4 text-lime-400 shrink-0" />
-            <p className="text-xs text-lime-200">
-              Código pre-rellenado:{' '}
-              <span className="font-mono font-bold text-lime-300 tracking-widest">
-                {initialInviteCode}
-              </span>
-            </p>
-          </div>
-        )}
-
-        {/* Selector Crear / Unirse */}
-        <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-zinc-950 border border-zinc-800/80">
-          <button
-            type="button"
-            onClick={() => switchTab('create')}
-            className={`py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-colors ${
-              tab === 'create'
-                ? 'bg-lime-400 text-zinc-950 shadow-sm'
-                : 'text-zinc-400 hover:text-zinc-200'
-            }`}
-          >
-            <PlusCircle className="w-3.5 h-3.5" />
-            <span>Crear grupo</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => switchTab('join')}
-            className={`py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-colors ${
-              tab === 'join'
-                ? 'bg-lime-400 text-zinc-950 shadow-sm'
-                : 'text-zinc-400 hover:text-zinc-200'
-            }`}
-          >
-            <KeyRound className="w-3.5 h-3.5" />
-            <span>Unirme con código</span>
-          </button>
-        </div>
-
-        <form onSubmit={handleSubmit} className="space-y-4">
-          {tab === 'create' ? (
-            <div className="space-y-1.5">
-              <label
-                htmlFor="group-name"
-                className="block text-xs font-semibold text-zinc-300"
-              >
-                Nombre del grupo
-              </label>
-              <div className="relative">
-                <Users className="w-4 h-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                <input
-                  id="group-name"
-                  type="text"
-                  required
-                  maxLength={40}
-                  value={groupName}
-                  onChange={(e) => setGroupName(e.target.value)}
-                  placeholder="Ej: Los de siempre"
-                  className="w-full rounded-xl bg-zinc-950 border border-zinc-800 pl-10 pr-3.5 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-lime-400/60"
-                />
-              </div>
-              <p className="text-[11px] text-zinc-500 flex items-center gap-1 pt-0.5">
-                <Coins className="w-3 h-3 text-lime-400" />
-                Empiezas con 1.000 monedas y generamos tu código de invitación.
-              </p>
-            </div>
-          ) : (
-            <div className="space-y-1.5">
-              <label
-                htmlFor="invite-code"
-                className="block text-xs font-semibold text-zinc-300"
-              >
-                Código de invitación (6 caracteres)
-              </label>
-              <div className="relative">
-                <KeyRound className="w-4 h-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                <input
-                  id="invite-code"
-                  type="text"
-                  required
-                  maxLength={6}
-                  value={inviteCode}
-                  onChange={(e) =>
-                    setInviteCode(
-                      e.target.value.replace(/[^a-zA-Z0-9]/g, '').toUpperCase()
-                    )
-                  }
-                  placeholder="ABC123"
-                  className="w-full rounded-xl bg-zinc-950 border border-zinc-800 pl-10 pr-3.5 py-2.5 text-sm font-mono font-bold tracking-[0.25em] uppercase text-lime-300 placeholder:text-zinc-600 placeholder:tracking-normal placeholder:font-sans placeholder:font-normal focus:outline-none focus:border-lime-400/60"
-                />
-              </div>
-            </div>
-          )}
-
-          <div className="space-y-1.5">
-            <label
-              htmlFor="member-nickname"
-              className="block text-xs font-semibold text-zinc-300"
-            >
-              Tu apodo en este grupo
-            </label>
-            <input
-              id="member-nickname"
-              type="text"
-              required
-              maxLength={24}
-              value={nickname}
-              onChange={(e) => setNickname(e.target.value)}
-              placeholder="Ej: Marcos"
-              className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3.5 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-lime-400/60"
-            />
-          </div>
-
-          {error && (
-            <div
-              role="alert"
-              className="rounded-xl bg-rose-500/10 border border-rose-500/30 px-3.5 py-2.5 text-xs text-rose-300"
-            >
-              {error}
-            </div>
-          )}
-
-          <button
-            type="submit"
-            disabled={loading}
-            className="w-full py-3 rounded-xl bg-lime-400 hover:bg-lime-300 disabled:opacity-60 disabled:cursor-not-allowed text-zinc-950 font-black text-sm tracking-wide transition-colors shadow-[0_0_24px_rgba(163,230,53,0.25)] flex items-center justify-center gap-2"
-          >
-            {loading ? (
-              <>
-                <Loader2 className="w-4 h-4 animate-spin" />
-                <span>
-                  {tab === 'create' ? 'Creando grupo...' : 'Uniéndote...'}
-                </span>
-              </>
-            ) : (
-              <span>
-                {tab === 'create' ? 'Crear grupo y empezar' : 'Unirme al grupo'}
-              </span>
-            )}
-          </button>
-        </form>
-      </div>
-    </div>
-  )
-
-  if (isModal) {
-    return (
-      <div
-        role="dialog"
-        aria-modal="true"
-        className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center px-4 py-6"
-      >
-        {card}
-      </div>
-    )
-  }
-
-  return (
-    <div className="min-h-dvh bg-zinc-950 text-zinc-100 flex items-center justify-center px-4 py-8">
-      {card}
     </div>
   )
 }
@@ -2311,6 +1680,31 @@ export function ShareCardButton({
 }
 ````
 
+## File: src/components/Toast.tsx
+````typescript
+interface ToastProps {
+  message: string | null
+  toastKey?: number
+}
+
+export function Toast({ message, toastKey }: ToastProps) {
+  if (!message) return null
+
+  return (
+    <div
+      key={toastKey}
+      role="status"
+      aria-live="polite"
+      className="fixed top-[max(1rem,env(safe-area-inset-top))] left-1/2 -translate-x-1/2 z-[60] pointer-events-none px-4 w-full max-w-md flex justify-center"
+    >
+      <div className="pirra-toast-in inline-flex items-center gap-2 rounded-full bg-zinc-900/95 backdrop-blur-md border border-lime-400/50 px-4 py-2.5 text-sm font-black tracking-tight text-zinc-50 shadow-[0_12px_36px_rgba(0,0,0,0.65),0_0_24px_rgba(163,230,53,0.25)]">
+        <span>{message}</span>
+      </div>
+    </div>
+  )
+}
+````
+
 ## File: src/hooks/useGroupRanking.ts
 ````typescript
 import { useCallback, useEffect, useState } from 'react'
@@ -2849,1111 +2243,6 @@ export async function subscribeUserToPush(userId: string): Promise<void> {
 }
 ````
 
-## File: src/lib/shareUtils.ts
-````typescript
-import type { Group } from '../types/database'
-
-export function getGroupInviteUrl(inviteCode: string): string {
-  if (typeof window === 'undefined') {
-    return `/?join=${inviteCode}`
-  }
-  return `${window.location.origin}/?join=${inviteCode}`
-}
-
-export function buildWhatsAppShareMessage(
-  group: Pick<Group, 'name' | 'invite_code' | 'weekly_stake'>,
-  leaderInfo?: { nickname: string; balance: number } | null
-): string {
-  const inviteUrl = getGroupInviteUrl(group.invite_code)
-  const lines = [
-    `🍺🔥 *¡Únete a "${group.name}" en Pirra!*`,
-    leaderInfo
-      ? `👑 Ahora mismo manda *${leaderInfo.nickname}* con ${leaderInfo.balance.toLocaleString('es-ES')} 🪙.`
-      : `🎯 Demuestra quién manda en las apuestas del grupo.`,
-    `🤝 *El Pacto Semanal:* ${group.weekly_stake}`,
-    `👇 Entra aquí antes de que cierre la semana:\n${inviteUrl}`,
-  ]
-  return lines.join('\n\n')
-}
-
-export async function copyTextToClipboard(text: string): Promise<void> {
-  try {
-    await navigator.clipboard.writeText(text)
-  } catch {
-    const textarea = document.createElement('textarea')
-    textarea.value = text
-    textarea.style.position = 'fixed'
-    textarea.style.opacity = '0'
-    document.body.appendChild(textarea)
-    textarea.select()
-    document.execCommand('copy')
-    document.body.removeChild(textarea)
-  }
-}
-
-export type WhatsAppShareResult = 'whatsapp' | 'copied'
-
-export async function shareOnWhatsApp(
-  message: string
-): Promise<WhatsAppShareResult> {
-  const waUrl = `https://wa.me/?text=${encodeURIComponent(message)}`
-
-  try {
-    const opened = window.open(waUrl, '_blank', 'noopener,noreferrer')
-    if (opened) {
-      return 'whatsapp'
-    }
-  } catch {
-    // Fallback to clipboard below
-  }
-
-  await copyTextToClipboard(message)
-  return 'copied'
-}
-````
-
-## File: src/lib/storyCardGenerator.ts
-````typescript
-import type { BetOption } from '../types/database'
-
-export interface ResolvedBetStoryPayload {
-  kind: 'resolved-bet'
-  groupName: string
-  title: string
-  winnerLabel: string
-  winnerOption: BetOption | null
-  totalPot: number
-  participantCount?: number
-  winnerPercent?: number
-  isDaily?: boolean
-  creatorNickname?: string
-}
-
-export interface WeeklyPodiumStoryPayload {
-  kind: 'weekly-podium'
-  groupName: string
-  weeklyStake: string
-  leader: { nickname: string; balance: number } | null
-  ruined: { nickname: string; balance: number } | null
-  weekLabel?: string
-  totalMembers?: number
-}
-
-export type StoryCardPayload =
-  | ResolvedBetStoryPayload
-  | WeeklyPodiumStoryPayload
-
-export type ShareStoryResult = 'shared' | 'downloaded' | 'cancelled'
-
-const STORY_WIDTH = 1080
-const STORY_HEIGHT = 1920
-const FONT_FAMILY =
-  'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif'
-
-function drawRoundedRect(
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  w: number,
-  h: number,
-  r: number
-) {
-  const radius = Math.min(r, w / 2, h / 2)
-  ctx.beginPath()
-  ctx.moveTo(x + radius, y)
-  ctx.arcTo(x + w, y, x + w, y + h, radius)
-  ctx.arcTo(x + w, y + h, x, y + h, radius)
-  ctx.arcTo(x, y + h, x, y, radius)
-  ctx.arcTo(x, y, x + w, y, radius)
-  ctx.closePath()
-}
-
-function truncateLine(
-  ctx: CanvasRenderingContext2D,
-  text: string,
-  maxWidth: number
-): string {
-  if (ctx.measureText(text).width <= maxWidth) return text
-  const ellipsis = '…'
-  let truncated = text
-  while (
-    truncated.length > 1 &&
-    ctx.measureText(truncated + ellipsis).width > maxWidth
-  ) {
-    truncated = truncated.slice(0, -1)
-  }
-  return truncated.trimEnd() + ellipsis
-}
-
-function wrapText(
-  ctx: CanvasRenderingContext2D,
-  text: string,
-  maxWidth: number,
-  maxLines: number
-): string[] {
-  const cleaned = text.replace(/\s+/g, ' ').trim()
-  if (!cleaned) return ['']
-
-  const words = cleaned.split(' ')
-  const lines: string[] = []
-  let currentLine = ''
-
-  for (let i = 0; i < words.length; i++) {
-    const word = words[i]
-    const candidate = currentLine ? `${currentLine} ${word}` : word
-
-    if (ctx.measureText(candidate).width <= maxWidth) {
-      currentLine = candidate
-      continue
-    }
-
-    if (currentLine) {
-      lines.push(currentLine)
-      currentLine = word
-      if (lines.length === maxLines - 1) {
-        const remaining = words.slice(i).join(' ')
-        lines.push(truncateLine(ctx, remaining, maxWidth))
-        return lines
-      }
-    } else {
-      // Single very long word
-      if (lines.length === maxLines - 1) {
-        lines.push(truncateLine(ctx, words.slice(i).join(' '), maxWidth))
-        return lines
-      }
-      let slice = word
-      while (slice.length > 1 && ctx.measureText(slice).width > maxWidth) {
-        slice = slice.slice(0, -1)
-      }
-      lines.push(slice)
-      currentLine = word.slice(slice.length)
-    }
-  }
-
-  if (currentLine) {
-    lines.push(truncateLine(ctx, currentLine, maxWidth))
-  }
-
-  return lines.slice(0, maxLines)
-}
-
-function drawPill(
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  text: string,
-  options: {
-    font: string
-    textColor: string
-    bgColor: string
-    borderColor: string
-    paddingX?: number
-    height?: number
-    maxWidth?: number
-  }
-): number {
-  const paddingX = options.paddingX ?? 30
-  const height = options.height ?? 58
-
-  ctx.save()
-  ctx.font = options.font
-  const displayText = options.maxWidth
-    ? truncateLine(ctx, text, options.maxWidth - paddingX * 2)
-    : text
-  const textWidth = ctx.measureText(displayText).width
-  const width = Math.ceil(textWidth + paddingX * 2)
-
-  drawRoundedRect(ctx, x, y, width, height, height / 2)
-  ctx.fillStyle = options.bgColor
-  ctx.fill()
-  ctx.lineWidth = 2
-  ctx.strokeStyle = options.borderColor
-  ctx.stroke()
-
-  ctx.fillStyle = options.textColor
-  ctx.textBaseline = 'middle'
-  ctx.textAlign = 'left'
-  ctx.fillText(displayText, x + paddingX, y + height / 2 + 1)
-  ctx.restore()
-
-  return width
-}
-
-function drawStoryBackground(
-  ctx: CanvasRenderingContext2D,
-  bottomGlowColor: string
-) {
-  // Base dark zinc-950
-  ctx.fillStyle = '#09090b'
-  ctx.fillRect(0, 0, STORY_WIDTH, STORY_HEIGHT)
-
-  // Top-right electric lime glow
-  const topGlow = ctx.createRadialGradient(
-    STORY_WIDTH * 0.85,
-    220,
-    40,
-    STORY_WIDTH * 0.85,
-    220,
-    780
-  )
-  topGlow.addColorStop(0, 'rgba(163, 230, 53, 0.22)')
-  topGlow.addColorStop(0.5, 'rgba(163, 230, 53, 0.06)')
-  topGlow.addColorStop(1, 'rgba(9, 9, 11, 0)')
-  ctx.fillStyle = topGlow
-  ctx.fillRect(0, 0, STORY_WIDTH, STORY_HEIGHT)
-
-  // Bottom-left secondary glow
-  const bottomGlow = ctx.createRadialGradient(
-    STORY_WIDTH * 0.16,
-    STORY_HEIGHT * 0.82,
-    40,
-    STORY_WIDTH * 0.16,
-    STORY_HEIGHT * 0.82,
-    740
-  )
-  bottomGlow.addColorStop(0, bottomGlowColor)
-  bottomGlow.addColorStop(1, 'rgba(9, 9, 11, 0)')
-  ctx.fillStyle = bottomGlow
-  ctx.fillRect(0, 0, STORY_WIDTH, STORY_HEIGHT)
-
-  // Subtle dot grid texture
-  ctx.save()
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.035)'
-  for (let gx = 48; gx < STORY_WIDTH; gx += 48) {
-    for (let gy = 48; gy < STORY_HEIGHT; gy += 48) {
-      ctx.beginPath()
-      ctx.arc(gx, gy, 1.5, 0, Math.PI * 2)
-      ctx.fill()
-    }
-  }
-  ctx.restore()
-
-  // Clean outer inset border
-  ctx.save()
-  drawRoundedRect(ctx, 36, 36, STORY_WIDTH - 72, STORY_HEIGHT - 72, 48)
-  ctx.lineWidth = 2
-  ctx.strokeStyle = 'rgba(163, 230, 53, 0.16)'
-  ctx.stroke()
-  ctx.restore()
-}
-
-function drawStoryHeader(ctx: CanvasRenderingContext2D, groupName: string) {
-  const topY = 96
-  const leftX = 84
-
-  // Logo badge
-  ctx.save()
-  ctx.shadowColor = 'rgba(163, 230, 53, 0.35)'
-  ctx.shadowBlur = 28
-  drawRoundedRect(ctx, leftX, topY, 84, 84, 24)
-  ctx.fillStyle = '#a3e635'
-  ctx.fill()
-  ctx.restore()
-
-  ctx.save()
-  ctx.fillStyle = '#09090b'
-  ctx.font = `900 50px ${FONT_FAMILY}`
-  ctx.textAlign = 'center'
-  ctx.textBaseline = 'middle'
-  ctx.fillText('P', leftX + 42, topY + 44)
-  ctx.restore()
-
-  // PIRRA wordmark + tagline
-  ctx.save()
-  ctx.textAlign = 'left'
-  ctx.textBaseline = 'top'
-  ctx.fillStyle = '#fafafa'
-  ctx.font = `900 38px ${FONT_FAMILY}`
-  ctx.fillText('PIRRA', leftX + 106, topY + 8)
-
-  ctx.fillStyle = '#71717a'
-  ctx.font = `700 20px ${FONT_FAMILY}`
-  ctx.fillText('APUESTAS SOCIALES', leftX + 106, topY + 54)
-  ctx.restore()
-
-  // Group name pill on right
-  const cleanGroup = groupName.trim() || 'Mi Grupo'
-  ctx.save()
-  const pillFont = `700 24px ${FONT_FAMILY}`
-  ctx.font = pillFont
-  const maxPillWidth = 420
-  const padX = 26
-  const label = truncateLine(ctx, cleanGroup, maxPillWidth - padX * 2)
-  const pillWidth = Math.ceil(ctx.measureText(label).width + padX * 2)
-  const pillX = STORY_WIDTH - 84 - pillWidth
-  const pillY = topY + 14
-
-  drawRoundedRect(ctx, pillX, pillY, pillWidth, 56, 28)
-  ctx.fillStyle = 'rgba(24, 24, 27, 0.92)'
-  ctx.fill()
-  ctx.lineWidth = 2
-  ctx.strokeStyle = 'rgba(63, 63, 70, 0.9)'
-  ctx.stroke()
-
-  ctx.fillStyle = '#e4e4e7'
-  ctx.textBaseline = 'middle'
-  ctx.textAlign = 'left'
-  ctx.fillText(label, pillX + padX, pillY + 29)
-  ctx.restore()
-}
-
-function drawStoryFooterWatermark(ctx: CanvasRenderingContext2D) {
-  const dividerY = 1690
-
-  // Subtle gradient divider
-  const lineGrad = ctx.createLinearGradient(84, dividerY, STORY_WIDTH - 84, dividerY)
-  lineGrad.addColorStop(0, 'rgba(163, 230, 53, 0)')
-  lineGrad.addColorStop(0.5, 'rgba(163, 230, 53, 0.45)')
-  lineGrad.addColorStop(1, 'rgba(163, 230, 53, 0)')
-  ctx.fillStyle = lineGrad
-  ctx.fillRect(84, dividerY, STORY_WIDTH - 168, 2)
-
-  // Watermark brand
-  ctx.save()
-  ctx.textAlign = 'center'
-  ctx.textBaseline = 'middle'
-
-  // Large subtle watermark wordmark
-  ctx.fillStyle = '#a3e635'
-  ctx.font = `900 54px ${FONT_FAMILY}`
-  ctx.fillText('PIRRA', STORY_WIDTH / 2, 1766)
-
-  ctx.fillStyle = '#71717a'
-  ctx.font = `600 24px ${FONT_FAMILY}`
-  ctx.fillText(
-    'Empirra con tu grupo · Apuestas entre amigos',
-    STORY_WIDTH / 2,
-    1822
-  )
-  ctx.restore()
-}
-
-function renderResolvedBetStory(
-  ctx: CanvasRenderingContext2D,
-  payload: ResolvedBetStoryPayload
-) {
-  drawStoryBackground(ctx, 'rgba(163, 230, 53, 0.14)')
-  drawStoryHeader(ctx, payload.groupName)
-
-  const contentX = 84
-  const contentW = STORY_WIDTH - contentX * 2
-  let cursorY = 264
-
-  // Eyebrow badge
-  const eyebrowText = payload.isDaily
-    ? '✨  APUESTA DEL DÍA · RESUELTA'
-    : '✓  APUESTA RESUELTA'
-  drawPill(ctx, contentX, cursorY, eyebrowText, {
-    font: `800 24px ${FONT_FAMILY}`,
-    textColor: payload.isDaily ? '#fde68a' : '#bef264',
-    bgColor: payload.isDaily
-      ? 'rgba(251, 191, 36, 0.16)'
-      : 'rgba(163, 230, 53, 0.14)',
-    borderColor: payload.isDaily
-      ? 'rgba(251, 191, 36, 0.42)'
-      : 'rgba(163, 230, 53, 0.4)',
-    height: 60,
-    paddingX: 30,
-  })
-  cursorY += 102
-
-  // Bet Title
-  const titleFontSize =
-    payload.title.length > 85 ? 48 : payload.title.length > 48 ? 56 : 66
-  const titleLineHeight = Math.round(titleFontSize * 1.24)
-  ctx.save()
-  ctx.font = `900 ${titleFontSize}px ${FONT_FAMILY}`
-  ctx.fillStyle = '#fafafa'
-  ctx.textAlign = 'left'
-  ctx.textBaseline = 'top'
-
-  const titleLines = wrapText(ctx, payload.title, contentW, 4)
-  for (const line of titleLines) {
-    ctx.fillText(line, contentX, cursorY)
-    cursorY += titleLineHeight
-  }
-  ctx.restore()
-
-  if (payload.creatorNickname) {
-    cursorY += 12
-    ctx.save()
-    ctx.font = `600 26px ${FONT_FAMILY}`
-    ctx.fillStyle = '#a1a1aa'
-    ctx.textAlign = 'left'
-    ctx.textBaseline = 'top'
-    ctx.fillText(`Propuesta por @${payload.creatorNickname}`, contentX, cursorY)
-    ctx.restore()
-    cursorY += 54
-  } else {
-    cursorY += 28
-  }
-
-  // Hero Winner Card
-  cursorY = Math.max(cursorY + 24, 690)
-  const winnerFontSize = payload.winnerLabel.length > 36 ? 48 : 58
-  const winnerLineHeight = Math.round(winnerFontSize * 1.22)
-
-  ctx.save()
-  ctx.font = `900 ${winnerFontSize}px ${FONT_FAMILY}`
-  const winnerLines = wrapText(ctx, payload.winnerLabel, contentW - 104, 3)
-  ctx.restore()
-
-  const winnerCardH = 152 + winnerLines.length * winnerLineHeight + 52
-
-  ctx.save()
-  ctx.shadowColor = 'rgba(163, 230, 53, 0.22)'
-  ctx.shadowBlur = 44
-  drawRoundedRect(ctx, contentX, cursorY, contentW, winnerCardH, 40)
-  const winnerGrad = ctx.createLinearGradient(
-    contentX,
-    cursorY,
-    contentX + contentW,
-    cursorY + winnerCardH
-  )
-  winnerGrad.addColorStop(0, 'rgba(163, 230, 53, 0.20)')
-  winnerGrad.addColorStop(0.55, 'rgba(24, 24, 27, 0.96)')
-  winnerGrad.addColorStop(1, 'rgba(16, 185, 129, 0.14)')
-  ctx.fillStyle = winnerGrad
-  ctx.fill()
-  ctx.restore()
-
-  ctx.save()
-  drawRoundedRect(ctx, contentX, cursorY, contentW, winnerCardH, 40)
-  ctx.lineWidth = 3
-  ctx.strokeStyle = 'rgba(163, 230, 53, 0.6)'
-  ctx.stroke()
-  ctx.restore()
-
-  // Winner card header row
-  const winnerLabelText = payload.winnerOption
-    ? `🏆  OPCIÓN GANADORA (${payload.winnerOption})`
-    : '🏆  OPCIÓN GANADORA'
-  ctx.save()
-  ctx.font = `900 26px ${FONT_FAMILY}`
-  ctx.fillStyle = '#a3e635'
-  ctx.textAlign = 'left'
-  ctx.textBaseline = 'top'
-  ctx.fillText(winnerLabelText, contentX + 52, cursorY + 48)
-  ctx.restore()
-
-  if (
-    typeof payload.winnerPercent === 'number' &&
-    payload.winnerPercent > 0
-  ) {
-    const pctText = `${payload.winnerPercent}% del bote`
-    ctx.save()
-    ctx.font = `800 24px ${FONT_FAMILY}`
-    const pctW = Math.ceil(ctx.measureText(pctText).width + 44)
-    ctx.restore()
-    drawPill(
-      ctx,
-      contentX + contentW - 52 - pctW,
-      cursorY + 34,
-      pctText,
-      {
-        font: `800 24px ${FONT_FAMILY}`,
-        textColor: '#09090b',
-        bgColor: '#a3e635',
-        borderColor: '#a3e635',
-        height: 50,
-        paddingX: 22,
-      }
-    )
-  }
-
-  // Winner text lines
-  ctx.save()
-  ctx.font = `900 ${winnerFontSize}px ${FONT_FAMILY}`
-  ctx.fillStyle = '#ecfccb'
-  ctx.textAlign = 'left'
-  ctx.textBaseline = 'top'
-  let winnerTextY = cursorY + 118
-  for (const line of winnerLines) {
-    ctx.fillText(line, contentX + 52, winnerTextY)
-    winnerTextY += winnerLineHeight
-  }
-  ctx.restore()
-
-  cursorY += winnerCardH + 40
-
-  // Total Pot Card
-  const potCardH = 264
-  ctx.save()
-  drawRoundedRect(ctx, contentX, cursorY, contentW, potCardH, 36)
-  ctx.fillStyle = 'rgba(24, 24, 27, 0.92)'
-  ctx.fill()
-  ctx.lineWidth = 2
-  ctx.strokeStyle = 'rgba(63, 63, 70, 0.85)'
-  ctx.stroke()
-
-  // Left lime accent bar
-  drawRoundedRect(ctx, contentX + 28, cursorY + 44, 10, potCardH - 88, 5)
-  ctx.fillStyle = '#a3e635'
-  ctx.fill()
-
-  ctx.textAlign = 'left'
-  ctx.textBaseline = 'top'
-  ctx.fillStyle = '#a1a1aa'
-  ctx.font = `800 26px ${FONT_FAMILY}`
-  ctx.fillText('BOTE TOTAL EN JUEGO', contentX + 68, cursorY + 48)
-
-  ctx.fillStyle = '#a3e635'
-  ctx.font = `900 84px ${FONT_FAMILY}`
-  ctx.fillText(
-    `${payload.totalPot.toLocaleString('es-ES')} 🪙`,
-    contentX + 68,
-    cursorY + 100
-  )
-
-  if (typeof payload.participantCount === 'number' && payload.participantCount > 0) {
-    const label =
-      payload.participantCount === 1
-        ? '1 colega se empirró'
-        : `${payload.participantCount} colegas se empirraron`
-    ctx.fillStyle = '#d4d4d8'
-    ctx.font = `600 26px ${FONT_FAMILY}`
-    ctx.fillText(`👥  ${label}`, contentX + 68, cursorY + 204)
-  }
-  ctx.restore()
-
-  drawStoryFooterWatermark(ctx)
-}
-
-function renderWeeklyPodiumStory(
-  ctx: CanvasRenderingContext2D,
-  payload: WeeklyPodiumStoryPayload
-) {
-  drawStoryBackground(ctx, 'rgba(244, 63, 94, 0.16)')
-  drawStoryHeader(ctx, payload.groupName)
-
-  const contentX = 84
-  const contentW = STORY_WIDTH - contentX * 2
-  let cursorY = 248
-
-  // Eyebrow badge
-  const eyebrow = payload.weekLabel
-    ? `🏆  ${payload.weekLabel.toUpperCase()}`
-    : '🏆  PODIO SEMANAL'
-  drawPill(ctx, contentX, cursorY, eyebrow, {
-    font: `800 24px ${FONT_FAMILY}`,
-    textColor: '#bef264',
-    bgColor: 'rgba(163, 230, 53, 0.14)',
-    borderColor: 'rgba(163, 230, 53, 0.4)',
-    height: 58,
-    paddingX: 28,
-  })
-  cursorY += 88
-
-  // Headline
-  ctx.save()
-  ctx.font = `900 60px ${FONT_FAMILY}`
-  ctx.fillStyle = '#fafafa'
-  ctx.textAlign = 'left'
-  ctx.textBaseline = 'top'
-  const headlineLines = wrapText(ctx, payload.groupName, contentW, 2)
-  for (const line of headlineLines) {
-    ctx.fillText(line, contentX, cursorY)
-    cursorY += 72
-  }
-  ctx.restore()
-
-  cursorY += 28
-
-  // 1. 👑 LÍDER Card
-  const leaderCardH = 310
-  ctx.save()
-  ctx.shadowColor = 'rgba(163, 230, 53, 0.22)'
-  ctx.shadowBlur = 40
-  drawRoundedRect(ctx, contentX, cursorY, contentW, leaderCardH, 38)
-  const leaderGrad = ctx.createLinearGradient(
-    contentX,
-    cursorY,
-    contentX + contentW,
-    cursorY + leaderCardH
-  )
-  leaderGrad.addColorStop(0, 'rgba(163, 230, 53, 0.20)')
-  leaderGrad.addColorStop(0.55, 'rgba(24, 24, 27, 0.96)')
-  leaderGrad.addColorStop(1, 'rgba(251, 191, 36, 0.14)')
-  ctx.fillStyle = leaderGrad
-  ctx.fill()
-  ctx.restore()
-
-  ctx.save()
-  drawRoundedRect(ctx, contentX, cursorY, contentW, leaderCardH, 38)
-  ctx.lineWidth = 3
-  ctx.strokeStyle = 'rgba(163, 230, 53, 0.6)'
-  ctx.stroke()
-  ctx.restore()
-
-  drawPill(ctx, contentX + 46, cursorY + 40, '👑  LÍDER', {
-    font: `900 24px ${FONT_FAMILY}`,
-    textColor: '#09090b',
-    bgColor: '#a3e635',
-    borderColor: '#a3e635',
-    height: 50,
-    paddingX: 24,
-  })
-
-  ctx.save()
-  ctx.textAlign = 'left'
-  ctx.textBaseline = 'top'
-  if (payload.leader) {
-    ctx.font = `900 62px ${FONT_FAMILY}`
-    ctx.fillStyle = '#fafafa'
-    ctx.fillText(
-      truncateLine(ctx, `@${payload.leader.nickname}`, contentW - 92),
-      contentX + 46,
-      cursorY + 114
-    )
-
-    ctx.font = `900 54px ${FONT_FAMILY}`
-    ctx.fillStyle = '#a3e635'
-    ctx.fillText(
-      `${payload.leader.balance.toLocaleString('es-ES')} 🪙`,
-      contentX + 46,
-      cursorY + 206
-    )
-  } else {
-    ctx.font = `700 38px ${FONT_FAMILY}`
-    ctx.fillStyle = '#a1a1aa'
-    ctx.fillText('Sin líder todavía', contentX + 46, cursorY + 144)
-  }
-  ctx.restore()
-
-  cursorY += leaderCardH + 34
-
-  // 2. 💀 ARRUINADO Card
-  const ruinedCardH = 310
-  ctx.save()
-  ctx.shadowColor = 'rgba(244, 63, 94, 0.18)'
-  ctx.shadowBlur = 36
-  drawRoundedRect(ctx, contentX, cursorY, contentW, ruinedCardH, 38)
-  const ruinedGrad = ctx.createLinearGradient(
-    contentX,
-    cursorY,
-    contentX + contentW,
-    cursorY + ruinedCardH
-  )
-  ruinedGrad.addColorStop(0, 'rgba(244, 63, 94, 0.18)')
-  ruinedGrad.addColorStop(0.65, 'rgba(24, 24, 27, 0.96)')
-  ruinedGrad.addColorStop(1, 'rgba(24, 24, 27, 0.98)')
-  ctx.fillStyle = ruinedGrad
-  ctx.fill()
-  ctx.restore()
-
-  ctx.save()
-  drawRoundedRect(ctx, contentX, cursorY, contentW, ruinedCardH, 38)
-  ctx.lineWidth = 3
-  ctx.strokeStyle = 'rgba(244, 63, 94, 0.5)'
-  ctx.stroke()
-  ctx.restore()
-
-  drawPill(ctx, contentX + 46, cursorY + 40, '💀  ARRUINADO', {
-    font: `900 24px ${FONT_FAMILY}`,
-    textColor: '#ffe4e6',
-    bgColor: 'rgba(244, 63, 94, 0.25)',
-    borderColor: 'rgba(244, 63, 94, 0.6)',
-    height: 50,
-    paddingX: 24,
-  })
-
-  ctx.save()
-  ctx.textAlign = 'left'
-  ctx.textBaseline = 'top'
-  if (payload.ruined) {
-    ctx.font = `900 60px ${FONT_FAMILY}`
-    ctx.fillStyle = '#fafafa'
-    ctx.fillText(
-      truncateLine(ctx, `@${payload.ruined.nickname}`, contentW - 92),
-      contentX + 46,
-      cursorY + 114
-    )
-
-    ctx.font = `900 52px ${FONT_FAMILY}`
-    ctx.fillStyle = '#fb7185'
-    ctx.fillText(
-      `${payload.ruined.balance.toLocaleString('es-ES')} 🪙`,
-      contentX + 46,
-      cursorY + 206
-    )
-  } else {
-    ctx.font = `700 36px ${FONT_FAMILY}`
-    ctx.fillStyle = '#a1a1aa'
-    ctx.fillText(
-      'Falta otro colega para el duelo',
-      contentX + 46,
-      cursorY + 144
-    )
-  }
-  ctx.restore()
-
-  cursorY += ruinedCardH + 38
-
-  // 3. 🤝 EL PACTO SEMANAL Card
-  const stakeFontSize = payload.weeklyStake.length > 62 ? 36 : 42
-  const stakeLineHeight = Math.round(stakeFontSize * 1.28)
-  ctx.save()
-  ctx.font = `800 ${stakeFontSize}px ${FONT_FAMILY}`
-  const stakeLines = wrapText(ctx, payload.weeklyStake, contentW - 116, 3)
-  ctx.restore()
-
-  const stakeCardH = Math.max(
-    230,
-    134 + stakeLines.length * stakeLineHeight + 48
-  )
-
-  ctx.save()
-  drawRoundedRect(ctx, contentX, cursorY, contentW, stakeCardH, 36)
-  ctx.fillStyle = 'rgba(24, 24, 27, 0.94)'
-  ctx.fill()
-  ctx.lineWidth = 2
-  ctx.strokeStyle = 'rgba(163, 230, 53, 0.3)'
-  ctx.stroke()
-
-  // Left lime accent bar
-  drawRoundedRect(ctx, contentX + 28, cursorY + 40, 10, stakeCardH - 80, 5)
-  ctx.fillStyle = '#a3e635'
-  ctx.fill()
-
-  ctx.textAlign = 'left'
-  ctx.textBaseline = 'top'
-  ctx.font = `900 24px ${FONT_FAMILY}`
-  ctx.fillStyle = '#a3e635'
-  ctx.fillText('🤝  EL PACTO SEMANAL', contentX + 68, cursorY + 46)
-
-  ctx.font = `800 ${stakeFontSize}px ${FONT_FAMILY}`
-  ctx.fillStyle = '#f4f4f5'
-  let stakeY = cursorY + 102
-  for (const line of stakeLines) {
-    ctx.fillText(line, contentX + 68, stakeY)
-    stakeY += stakeLineHeight
-  }
-  ctx.restore()
-
-  drawStoryFooterWatermark(ctx)
-}
-
-function slugify(value: string): string {
-  const cleaned = value
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 32)
-  return cleaned || 'story'
-}
-
-export async function generateStoryCardPng(payload: StoryCardPayload): Promise<{
-  blob: Blob
-  fileName: string
-  title: string
-  text: string
-}> {
-  const canvas = document.createElement('canvas')
-  canvas.width = STORY_WIDTH
-  canvas.height = STORY_HEIGHT
-
-  const ctx = canvas.getContext('2d')
-  if (!ctx) {
-    throw new Error('No se pudo inicializar el lienzo para generar la imagen')
-  }
-
-  if (payload.kind === 'resolved-bet') {
-    renderResolvedBetStory(ctx, payload)
-  } else {
-    renderWeeklyPodiumStory(ctx, payload)
-  }
-
-  const blob = await new Promise<Blob>((resolve, reject) => {
-    canvas.toBlob(
-      (result) => {
-        if (result) {
-          resolve(result)
-        } else {
-          reject(new Error('No se pudo exportar la tarjeta en formato PNG'))
-        }
-      },
-      'image/png',
-      1
-    )
-  })
-
-  if (payload.kind === 'resolved-bet') {
-    return {
-      blob,
-      fileName: `pirra-apuesta-${slugify(payload.title)}.png`,
-      title: `Pirra · ${payload.title}`,
-      text: `🏆 Ganó "${payload.winnerLabel}" con un bote de ${payload.totalPot.toLocaleString('es-ES')} 🪙 en Pirra`,
-    }
-  }
-
-  return {
-    blob,
-    fileName: `pirra-podio-${slugify(payload.groupName)}.png`,
-    title: `Pirra · Podio semanal de ${payload.groupName}`,
-    text: `🏆 Podio semanal de ${payload.groupName} en Pirra · Pacto: ${payload.weeklyStake}`,
-  }
-}
-
-function triggerPngDownload(blob: Blob, fileName: string) {
-  const url = URL.createObjectURL(blob)
-  const link = document.createElement('a')
-  link.href = url
-  link.download = fileName
-  link.rel = 'noopener'
-  document.body.appendChild(link)
-  link.click()
-  document.body.removeChild(link)
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000)
-}
-
-export async function shareOrDownloadStoryCard(
-  payload: StoryCardPayload
-): Promise<ShareStoryResult> {
-  const { blob, fileName, title, text } = await generateStoryCardPng(payload)
-  const file = new File([blob], fileName, { type: 'image/png' })
-
-  if (
-    typeof navigator !== 'undefined' &&
-    typeof navigator.share === 'function'
-  ) {
-    const canShareFiles =
-      typeof navigator.canShare === 'function'
-        ? navigator.canShare({ files: [file] })
-        : false
-
-    if (canShareFiles) {
-      try {
-        await navigator.share({
-          files: [file],
-          title,
-          text,
-        })
-        return 'shared'
-      } catch (err) {
-        if (err instanceof DOMException && err.name === 'AbortError') {
-          return 'cancelled'
-        }
-        // Fallback to PNG download if native share fails unexpectedly
-      }
-    }
-  }
-
-  triggerPngDownload(blob, fileName)
-  return 'downloaded'
-}
-````
-
-## File: src/App.css
-````css
-.counter {
-  font-size: 16px;
-  padding: 5px 10px;
-  border-radius: 5px;
-  color: var(--accent);
-  background: var(--accent-bg);
-  border: 2px solid transparent;
-  transition: border-color 0.3s;
-  margin-bottom: 24px;
-
-  &:hover {
-    border-color: var(--accent-border);
-  }
-  &:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 2px;
-  }
-}
-
-.hero {
-  position: relative;
-
-  .base,
-  .framework,
-  .vite {
-    inset-inline: 0;
-    margin: 0 auto;
-  }
-
-  .base {
-    width: 170px;
-    position: relative;
-    z-index: 0;
-  }
-
-  .framework,
-  .vite {
-    position: absolute;
-  }
-
-  .framework {
-    z-index: 1;
-    top: 34px;
-    height: 28px;
-    transform: perspective(2000px) rotateZ(300deg) rotateX(44deg) rotateY(39deg)
-      scale(1.4);
-  }
-
-  .vite {
-    z-index: 0;
-    top: 107px;
-    height: 26px;
-    width: auto;
-    transform: perspective(2000px) rotateZ(300deg) rotateX(40deg) rotateY(39deg)
-      scale(0.8);
-  }
-}
-
-#center {
-  display: flex;
-  flex-direction: column;
-  gap: 25px;
-  place-content: center;
-  place-items: center;
-  flex-grow: 1;
-
-  @media (max-width: 1024px) {
-    padding: 32px 20px 24px;
-    gap: 18px;
-  }
-}
-
-#next-steps {
-  display: flex;
-  border-top: 1px solid var(--border);
-  text-align: left;
-
-  & > div {
-    flex: 1 1 0;
-    padding: 32px;
-    @media (max-width: 1024px) {
-      padding: 24px 20px;
-    }
-  }
-
-  .icon {
-    margin-bottom: 16px;
-    width: 22px;
-    height: 22px;
-  }
-
-  @media (max-width: 1024px) {
-    flex-direction: column;
-    text-align: center;
-  }
-}
-
-#docs {
-  border-right: 1px solid var(--border);
-
-  @media (max-width: 1024px) {
-    border-right: none;
-    border-bottom: 1px solid var(--border);
-  }
-}
-
-#next-steps ul {
-  list-style: none;
-  padding: 0;
-  display: flex;
-  gap: 8px;
-  margin: 32px 0 0;
-
-  .logo {
-    height: 18px;
-  }
-
-  a {
-    color: var(--text-h);
-    font-size: 16px;
-    border-radius: 6px;
-    background: var(--social-bg);
-    display: flex;
-    padding: 6px 12px;
-    align-items: center;
-    gap: 8px;
-    text-decoration: none;
-    transition: box-shadow 0.3s;
-
-    &:hover {
-      box-shadow: var(--shadow);
-    }
-    .button-icon {
-      height: 18px;
-      width: 18px;
-    }
-  }
-
-  @media (max-width: 1024px) {
-    margin-top: 20px;
-    flex-wrap: wrap;
-    justify-content: center;
-
-    li {
-      flex: 1 1 calc(50% - 8px);
-    }
-
-    a {
-      width: 100%;
-      justify-content: center;
-      box-sizing: border-box;
-    }
-  }
-}
-
-#spacer {
-  height: 88px;
-  border-top: 1px solid var(--border);
-  @media (max-width: 1024px) {
-    height: 48px;
-  }
-}
-
-.ticks {
-  position: relative;
-  width: 100%;
-
-  &::before,
-  &::after {
-    content: '';
-    position: absolute;
-    top: -4.5px;
-    border: 5px solid transparent;
-  }
-
-  &::before {
-    left: 0;
-    border-left-color: var(--border);
-  }
-  &::after {
-    right: 0;
-    border-right-color: var(--border);
-  }
-}
-````
-
-## File: src/index.css
-````css
-@import "tailwindcss";
-
-@layer base {
-  html {
-    color-scheme: dark;
-    background-color: #09090b;
-    color: #f4f4f5;
-    -webkit-tap-highlight-color: transparent;
-  }
-
-  body {
-    margin: 0;
-    min-height: 100dvh;
-    background-color: #09090b;
-    font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  }
-}
-````
-
 ## File: src/main.tsx
 ````typescript
 import { StrictMode } from 'react'
@@ -4071,6 +2360,322 @@ interface ImportMetaEnv {
 interface ImportMeta {
   readonly env: ImportMetaEnv
 }
+````
+
+## File: supabase/.temp/cli-latest
+````
+v3.5.0
+````
+
+## File: supabase/.temp/linked-project.json
+````json
+{"ref":"zbhlnarjucjlmwwmdlki","name":"Pirra","organization_id":"yraaitxvovxiqppfuhcz","organization_slug":"yraaitxvovxiqppfuhcz"}
+````
+
+## File: supabase/functions/send-push/index.ts
+````typescript
+/**
+ * Supabase Edge Function: send-push
+ * Envía notificaciones Web Push a los miembros de un grupo excluyendo al autor de la acción.
+ *
+ * Comandos para configurar secretos y desplegar:
+ *   supabase secrets set VAPID_PUBLIC_KEY="<tu_vapid_public_key>" VAPID_PRIVATE_KEY="<tu_vapid_private_key>" VAPID_SUBJECT="mailto:soporte@pirra.app"
+ *   supabase functions deploy send-push
+ *
+ * Nota: SUPABASE_URL y SUPABASE_SERVICE_ROLE_KEY están disponibles automáticamente en el entorno de Supabase Edge Functions.
+ */
+
+import { createClient } from 'npm:@supabase/supabase-js@2'
+import webpush from 'npm:web-push'
+
+const corsHeaders: Record<string, string> = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Headers':
+    'authorization, x-client-info, apikey, content-type',
+  'Access-Control-Allow-Methods': 'POST, OPTIONS',
+}
+
+interface SendPushRequestBody {
+  group_id?: unknown
+  title?: unknown
+  body?: unknown
+  url?: unknown
+}
+
+interface GroupMemberRow {
+  user_id: string
+}
+
+interface PushSubscriptionRow {
+  id: string
+  user_id: string
+  endpoint: string
+  p256dh: string
+  auth: string
+}
+
+function cleanEnvValue(value: string | undefined): string {
+  if (!value) return ''
+  return value.trim().replace(/^["']|["']$/g, '')
+}
+
+function jsonResponse(data: Record<string, unknown>, status = 200): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      ...corsHeaders,
+      'Content-Type': 'application/json',
+    },
+  })
+}
+
+function getErrorStatusCode(reason: unknown): number | null {
+  if (typeof reason !== 'object' || reason === null) {
+    return null
+  }
+  if ('statusCode' in reason && typeof reason.statusCode === 'number') {
+    return reason.statusCode
+  }
+  if ('status' in reason && typeof reason.status === 'number') {
+    return reason.status
+  }
+  return null
+}
+
+const vapidPublicKey = cleanEnvValue(Deno.env.get('VAPID_PUBLIC_KEY'))
+const vapidPrivateKey = cleanEnvValue(Deno.env.get('VAPID_PRIVATE_KEY'))
+const vapidSubject =
+  cleanEnvValue(Deno.env.get('VAPID_SUBJECT')) || 'mailto:soporte@pirra.app'
+
+if (vapidPublicKey && vapidPrivateKey) {
+  webpush.setVapidDetails(vapidSubject, vapidPublicKey, vapidPrivateKey)
+}
+
+Deno.serve(async (req: Request): Promise<Response> => {
+  if (req.method === 'OPTIONS') {
+    return new Response('ok', { headers: corsHeaders })
+  }
+
+  if (req.method !== 'POST') {
+    return jsonResponse({ error: 'Método no permitido. Usa POST.' }, 405)
+  }
+
+  const supabaseUrl = cleanEnvValue(Deno.env.get('SUPABASE_URL'))
+  const supabaseServiceRoleKey = cleanEnvValue(
+    Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')
+  )
+
+  if (!supabaseUrl || !supabaseServiceRoleKey) {
+    return jsonResponse(
+      {
+        error:
+          'Faltan SUPABASE_URL o SUPABASE_SERVICE_ROLE_KEY en el entorno de la función.',
+      },
+      500
+    )
+  }
+
+  const supabaseAdmin = createClient(supabaseUrl, supabaseServiceRoleKey, {
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false,
+    },
+  })
+
+  // 1. Autenticar sesión mediante el token Bearer de Authorization
+  const authHeader = req.headers.get('Authorization')
+  const bearerMatch = authHeader?.match(/^Bearer\s+(.+)$/i)
+  const token = bearerMatch?.[1]?.trim() ?? ''
+
+  if (!token) {
+    return jsonResponse(
+      { error: 'No autorizado. Falta el token Bearer en Authorization.' },
+      401
+    )
+  }
+
+  const { data: authData, error: authError } =
+    await supabaseAdmin.auth.getUser(token)
+  const user = authData?.user
+
+  if (authError || !user) {
+    return jsonResponse(
+      { error: 'No autorizado. Sesión inválida o expirada.' },
+      401
+    )
+  }
+
+  if (!vapidPublicKey || !vapidPrivateKey) {
+    return jsonResponse(
+      {
+        error:
+          'Faltan VAPID_PUBLIC_KEY o VAPID_PRIVATE_KEY en las variables de entorno.',
+      },
+      500
+    )
+  }
+
+  let rawBody: SendPushRequestBody
+  try {
+    rawBody = (await req.json()) as SendPushRequestBody
+  } catch {
+    return jsonResponse({ error: 'El cuerpo de la petición no es un JSON válido.' }, 400)
+  }
+
+  // Se ignora cualquier exclude_user_id enviado por el cliente; siempre se usa user.id verificado
+  const groupId =
+    typeof rawBody.group_id === 'string' ? rawBody.group_id.trim() : ''
+  const title = typeof rawBody.title === 'string' ? rawBody.title.trim() : ''
+  const body = typeof rawBody.body === 'string' ? rawBody.body.trim() : ''
+  const url =
+    typeof rawBody.url === 'string' && rawBody.url.trim().length > 0
+      ? rawBody.url.trim()
+      : '/'
+
+  if (!groupId || !title || !body) {
+    return jsonResponse(
+      { error: 'Los campos group_id, title y body son obligatorios.' },
+      400
+    )
+  }
+
+  // 2. Comprobar que el usuario autenticado pertenece realmente a group_id
+  const { data: callerMembership, error: membershipError } =
+    await supabaseAdmin
+      .from('group_members')
+      .select('user_id')
+      .eq('group_id', groupId)
+      .eq('user_id', user.id)
+      .maybeSingle()
+
+  if (membershipError) {
+    if (membershipError.code === '22P02') {
+      return jsonResponse(
+        { error: 'No perteneces al grupo indicado.' },
+        403
+      )
+    }
+    console.error(
+      'Error al comprobar membresía del grupo:',
+      membershipError.message
+    )
+    return jsonResponse({ error: membershipError.message }, 500)
+  }
+
+  if (!callerMembership) {
+    return jsonResponse(
+      { error: 'Prohibido. No eres miembro de este grupo.' },
+      403
+    )
+  }
+
+  // 3. Obtener miembros del grupo excluyendo siempre a user.id del token verificado
+  const { data: memberRows, error: membersError } = await supabaseAdmin
+    .from('group_members')
+    .select('user_id')
+    .eq('group_id', groupId)
+    .neq('user_id', user.id)
+
+  if (membersError) {
+    console.error('Error al obtener miembros del grupo:', membersError.message)
+    return jsonResponse({ error: membersError.message }, 500)
+  }
+
+  const recipientUserIds = [
+    ...new Set(
+      ((memberRows ?? []) as GroupMemberRow[])
+        .map((row) => row.user_id)
+        .filter((id) => Boolean(id) && id !== user.id)
+    ),
+  ]
+
+  if (recipientUserIds.length === 0) {
+    return jsonResponse({ sent: 0, failed: 0, removed: 0 })
+  }
+
+  // 4. Obtener suscripciones push de los destinatarios
+  const { data: subscriptionRows, error: subscriptionsError } =
+    await supabaseAdmin
+      .from('push_subscriptions')
+      .select('id, user_id, endpoint, p256dh, auth')
+      .in('user_id', recipientUserIds)
+
+  if (subscriptionsError) {
+    console.error(
+      'Error al obtener suscripciones push:',
+      subscriptionsError.message
+    )
+    return jsonResponse({ error: subscriptionsError.message }, 500)
+  }
+
+  const subscriptions = (subscriptionRows ?? []) as PushSubscriptionRow[]
+  if (subscriptions.length === 0) {
+    return jsonResponse({ sent: 0, failed: 0, removed: 0 })
+  }
+
+  // 5. Enviar notificaciones Web Push en paralelo
+  const notificationPayload = JSON.stringify({ title, body, url })
+
+  const results = await Promise.allSettled(
+    subscriptions.map((sub) =>
+      webpush.sendNotification(
+        {
+          endpoint: sub.endpoint,
+          keys: {
+            p256dh: sub.p256dh,
+            auth: sub.auth,
+          },
+        },
+        notificationPayload
+      )
+    )
+  )
+
+  let sent = 0
+  let failed = 0
+  const expiredSubscriptionIds: string[] = []
+
+  results.forEach((result, index) => {
+    if (result.status === 'fulfilled') {
+      sent += 1
+      return
+    }
+
+    failed += 1
+    const statusCode = getErrorStatusCode(result.reason)
+
+    // 410 Gone o 404 Not Found indican que el endpoint ya no es válido
+    if (statusCode === 410 || statusCode === 404) {
+      expiredSubscriptionIds.push(subscriptions[index].id)
+    } else {
+      console.error(
+        `Fallo al enviar push a suscripción ${subscriptions[index].id}:`,
+        result.reason
+      )
+    }
+  })
+
+  // 6. Limpiar suscripciones obsoletas (410 / 404)
+  if (expiredSubscriptionIds.length > 0) {
+    const { error: deleteError } = await supabaseAdmin
+      .from('push_subscriptions')
+      .delete()
+      .in('id', expiredSubscriptionIds)
+
+    if (deleteError) {
+      console.error(
+        'Error al eliminar suscripciones expiradas:',
+        deleteError.message
+      )
+    }
+  }
+
+  return jsonResponse({
+    sent,
+    failed,
+    removed: expiredSubscriptionIds.length,
+  })
+})
 ````
 
 ## File: supabase/migrations/001_initial_schema.sql
@@ -5222,6 +3827,213 @@ create policy "push_subscriptions_delete_own"
   using (user_id = auth.uid());
 ````
 
+## File: supabase/migrations/006_fix_timezone_week_reset.sql
+````sql
+-- ============================================================================
+-- Pirra - Alineación horaria Europe/Madrid (006_fix_timezone_week_reset.sql)
+-- 1. Ajusta el valor por defecto de `public.groups.current_week_start` a Europe/Madrid
+-- 2. Actualiza `public.check_and_reset_week` para cortar la semana el lunes 00:00 (Europe/Madrid)
+-- 3. Actualiza `public.create_bet` para validar 1 Apuesta del Día por día natural en Europe/Madrid
+-- ============================================================================
+
+-- 1. Alinear el inicio de semana por defecto en nuevos grupos a Europe/Madrid
+alter table public.groups
+  alter column current_week_start
+  set default (date_trunc('week', now() AT TIME ZONE 'Europe/Madrid') AT TIME ZONE 'Europe/Madrid');
+
+-- 2. Actualizar `check_and_reset_week` usando Europe/Madrid
+create or replace function public.check_and_reset_week(
+  p_group_id uuid
+)
+returns boolean
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_user_id uuid := auth.uid();
+  v_group public.groups;
+  v_this_week_start timestamptz := date_trunc('week', now() AT TIME ZONE 'Europe/Madrid') AT TIME ZONE 'Europe/Madrid';
+  v_winner_nickname text;
+  v_winner_balance integer;
+  v_loser_nickname text;
+  v_loser_balance integer;
+begin
+  if v_user_id is null then
+    raise exception 'Usuario no autenticado';
+  end if;
+
+  if not public.is_group_member(p_group_id) then
+    raise exception 'No eres miembro de este grupo';
+  end if;
+
+  select *
+    into v_group
+    from public.groups
+   where id = p_group_id
+   for update;
+
+  if not found then
+    raise exception 'El grupo no existe';
+  end if;
+
+  if v_this_week_start <= v_group.current_week_start then
+    return false;
+  end if;
+
+  select nickname, balance
+    into v_winner_nickname, v_winner_balance
+    from public.group_members
+   where group_id = p_group_id
+   order by balance desc, nickname asc, id asc
+   limit 1;
+
+  select nickname, balance
+    into v_loser_nickname, v_loser_balance
+    from public.group_members
+   where group_id = p_group_id
+   order by balance asc, nickname desc, id desc
+   limit 1;
+
+  if v_winner_nickname is not null and v_loser_nickname is not null then
+    insert into public.weekly_history (
+      group_id,
+      week_start,
+      winner_nickname,
+      winner_balance,
+      loser_nickname,
+      loser_balance
+    )
+    values (
+      p_group_id,
+      v_group.current_week_start,
+      v_winner_nickname,
+      v_winner_balance,
+      v_loser_nickname,
+      v_loser_balance
+    );
+  end if;
+
+  update public.groups
+     set current_week_start = v_this_week_start
+   where id = p_group_id;
+
+  update public.group_members
+     set balance = 1000
+   where group_id = p_group_id;
+
+  return true;
+end;
+$$;
+
+-- 3. Actualizar `create_bet` con límite diario evaluado en Europe/Madrid
+create or replace function public.create_bet(
+  p_group_id uuid,
+  p_title text,
+  p_option_a text,
+  p_option_b text,
+  p_closes_at timestamptz,
+  p_is_daily boolean default false
+)
+returns public.bets
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_user_id uuid := auth.uid();
+  v_is_daily boolean := coalesce(p_is_daily, false);
+  v_open_bets_count integer;
+  v_bonus_pot integer;
+  v_bet public.bets;
+begin
+  if v_user_id is null then
+    raise exception 'Usuario no autenticado';
+  end if;
+
+  if not public.is_group_member(p_group_id) then
+    raise exception 'No eres miembro de este grupo';
+  end if;
+
+  if char_length(btrim(coalesce(p_title, ''))) = 0 then
+    raise exception 'El título de la apuesta es obligatorio';
+  end if;
+
+  if char_length(btrim(coalesce(p_option_a, ''))) = 0
+     or char_length(btrim(coalesce(p_option_b, ''))) = 0 then
+    raise exception 'Ambas opciones son obligatorias';
+  end if;
+
+  if p_closes_at <= now() then
+    raise exception 'La fecha de cierre debe estar en el futuro';
+  end if;
+
+  if v_is_daily then
+    -- Bloqueamos la fila del grupo para evitar condiciones de carrera simultáneas
+    perform 1
+      from public.groups
+     where id = p_group_id
+     for update;
+
+    if exists (
+      select 1
+        from public.bets
+       where group_id = p_group_id
+         and is_daily = true
+         and date_trunc('day', created_at AT TIME ZONE 'Europe/Madrid') =
+             date_trunc('day', now() AT TIME ZONE 'Europe/Madrid')
+    ) then
+      raise exception 'Ya existe una Apuesta del Día hoy en este grupo';
+    end if;
+  else
+    select count(*)
+      into v_open_bets_count
+      from public.bets
+     where group_id = p_group_id
+       and creator_id = v_user_id
+       and status = 'open'
+       and is_daily = false;
+
+    if v_open_bets_count >= 2 then
+      raise exception 'No puedes tener más de 2 apuestas abiertas simultáneamente en este grupo';
+    end if;
+  end if;
+
+  v_bonus_pot := case when v_is_daily then 200 else 0 end;
+
+  insert into public.bets (
+    group_id,
+    creator_id,
+    title,
+    option_a,
+    option_b,
+    is_daily,
+    bonus_pot,
+    closes_at,
+    status
+  )
+  values (
+    p_group_id,
+    v_user_id,
+    btrim(p_title),
+    btrim(p_option_a),
+    btrim(p_option_b),
+    v_is_daily,
+    v_bonus_pot,
+    p_closes_at,
+    'open'
+  )
+  returning * into v_bet;
+
+  return v_bet;
+end;
+$$;
+
+-- 4. Permisos de ejecución para usuarios autenticados
+grant execute on function public.check_and_reset_week(uuid) to authenticated;
+grant execute on function public.create_bet(uuid, text, text, text, timestamptz, boolean) to authenticated;
+````
+
 ## File: .gitignore
 ````
 # Logs
@@ -5262,38 +4074,6 @@ dist-ssr
     "react/only-export-components": ["warn", { "allowConstantExport": true }]
   }
 }
-````
-
-## File: index.html
-````html
-<!doctype html>
-<html lang="es" class="dark">
-  <head>
-    <meta charset="UTF-8" />
-    <meta
-      name="viewport"
-      content="width=device-width, initial-scale=1.0, viewport-fit=cover"
-    />
-    <title>Pirra — Apuestas sociales entre colegas</title>
-    <meta name="description" content="Apuestas sociales entre colegas" />
-    <meta name="theme-color" content="#09090b" />
-
-    <!-- iOS PWA support -->
-    <meta name="apple-mobile-web-app-capable" content="yes" />
-    <meta
-      name="apple-mobile-web-app-status-bar-style"
-      content="black-translucent"
-    />
-    <meta name="apple-mobile-web-app-title" content="Pirra" />
-
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
-  </head>
-  <body class="bg-zinc-950 text-zinc-100 antialiased selection:bg-lime-400/30 selection:text-lime-200">
-    <div id="root"></div>
-    <script type="module" src="/src/main.tsx"></script>
-  </body>
-</html>
 ````
 
 ## File: package.json
@@ -6237,6 +5017,337 @@ export function CreateBetForm({
 }
 ````
 
+## File: src/components/GroupOnboarding.tsx
+````typescript
+import { useState, type FormEvent } from 'react'
+import {
+  Users,
+  KeyRound,
+  PlusCircle,
+  Loader2,
+  LogOut,
+  X,
+  Coins,
+  Sparkles,
+} from 'lucide-react'
+import type { Group } from '../types/database'
+
+type OnboardingTab = 'create' | 'join'
+
+interface GroupOnboardingProps {
+  initialInviteCode: string | null
+  defaultNickname?: string
+  userEmail?: string
+  onCreateGroup: (name: string, nickname: string) => Promise<Group>
+  onJoinGroup: (inviteCode: string, nickname: string) => Promise<Group>
+  onSignOut?: () => Promise<void>
+  isModal?: boolean
+  onClose?: () => void
+}
+
+export function GroupOnboarding({
+  initialInviteCode,
+  defaultNickname = '',
+  userEmail,
+  onCreateGroup,
+  onJoinGroup,
+  onSignOut,
+  isModal = false,
+  onClose,
+}: GroupOnboardingProps) {
+  const [tab, setTab] = useState<OnboardingTab>(
+    initialInviteCode ? 'join' : 'create'
+  )
+  const [groupName, setGroupName] = useState('')
+  const [inviteCode, setInviteCode] = useState(initialInviteCode ?? '')
+  const [nickname, setNickname] = useState(defaultNickname)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault()
+    setError(null)
+
+    const trimmedNickname = nickname.trim()
+    if (!trimmedNickname) {
+      setError('Elige un apodo para que te reconozcan en el grupo.')
+      return
+    }
+
+    if (tab === 'create') {
+      const trimmedName = groupName.trim()
+      if (!trimmedName) {
+        setError('Escribe un nombre para tu grupo.')
+        return
+      }
+      setLoading(true)
+      try {
+        await onCreateGroup(trimmedName, trimmedNickname)
+        onClose?.()
+      } catch (err) {
+        setError(
+          err instanceof Error ? err.message : 'No se pudo crear el grupo.'
+        )
+      } finally {
+        setLoading(false)
+      }
+    } else {
+      const normalizedCode = inviteCode.trim().toUpperCase()
+      if (normalizedCode.length !== 6) {
+        setError('El código de invitación debe tener 6 caracteres.')
+        return
+      }
+      setLoading(true)
+      try {
+        await onJoinGroup(normalizedCode, trimmedNickname)
+        onClose?.()
+      } catch (err) {
+        setError(
+          err instanceof Error
+            ? err.message
+            : 'No se pudo unir al grupo con ese código.'
+        )
+      } finally {
+        setLoading(false)
+      }
+    }
+  }
+
+  const switchTab = (next: OnboardingTab) => {
+    setTab(next)
+    setError(null)
+  }
+
+  const card = (
+    <div className="w-full max-w-md space-y-5">
+      {!isModal && (
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-xl bg-lime-400 text-zinc-950 font-black text-xl flex items-center justify-center shadow-[0_0_20px_rgba(163,230,53,0.35)]">
+              P
+            </div>
+            <div>
+              <div className="flex items-baseline gap-1.5">
+                <span className="text-lg font-black tracking-wider text-zinc-50">
+                  PIRRA
+                </span>
+                <span className="w-2 h-2 rounded-full bg-rose-500" />
+              </div>
+              {userEmail && (
+                <p className="text-[11px] text-zinc-500 truncate max-w-[180px]">
+                  {userEmail}
+                </p>
+              )}
+            </div>
+          </div>
+
+          {onSignOut && (
+            <button
+              type="button"
+              onClick={() => void onSignOut()}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 px-3 py-1.5 text-xs font-semibold text-zinc-400 hover:text-zinc-200 transition-colors"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span>Salir</span>
+            </button>
+          )}
+        </div>
+      )}
+
+      <div className="bg-zinc-900/95 border border-zinc-800/90 rounded-2xl p-5 shadow-2xl shadow-black/50 space-y-5">
+        <div className="flex items-start justify-between gap-3">
+          <div className="space-y-1">
+            <h2 className="text-lg font-black text-zinc-50">
+              {isModal
+                ? initialInviteCode
+                  ? 'Invitación a grupo'
+                  : 'Otro grupo'
+                : '¡Bienvenido a Pirra!'}
+            </h2>
+            <p className="text-xs text-zinc-400 leading-relaxed">
+              {isModal && initialInviteCode
+                ? 'Te han invitado a un grupo. Pon tu apodo y entra en 1 clic.'
+                : 'Crea un grupo nuevo con tus colegas o únete con un código de 6 letras.'}
+            </p>
+          </div>
+          {isModal && onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Cerrar"
+              className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 transition-colors"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
+        </div>
+
+        {initialInviteCode && (
+          <div className="rounded-xl bg-lime-400/10 border border-lime-400/30 px-3.5 py-2.5 flex items-center gap-2.5">
+            <Sparkles className="w-4 h-4 text-lime-400 shrink-0" />
+            <p className="text-xs text-lime-200">
+              Código pre-rellenado:{' '}
+              <span className="font-mono font-bold text-lime-300 tracking-widest">
+                {initialInviteCode}
+              </span>
+            </p>
+          </div>
+        )}
+
+        {/* Selector Crear / Unirse */}
+        <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-zinc-950 border border-zinc-800/80">
+          <button
+            type="button"
+            onClick={() => switchTab('create')}
+            className={`py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-colors ${
+              tab === 'create'
+                ? 'bg-lime-400 text-zinc-950 shadow-sm'
+                : 'text-zinc-400 hover:text-zinc-200'
+            }`}
+          >
+            <PlusCircle className="w-3.5 h-3.5" />
+            <span>Crear grupo</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => switchTab('join')}
+            className={`py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-colors ${
+              tab === 'join'
+                ? 'bg-lime-400 text-zinc-950 shadow-sm'
+                : 'text-zinc-400 hover:text-zinc-200'
+            }`}
+          >
+            <KeyRound className="w-3.5 h-3.5" />
+            <span>Unirme con código</span>
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="space-y-4">
+          {tab === 'create' ? (
+            <div className="space-y-1.5">
+              <label
+                htmlFor="group-name"
+                className="block text-xs font-semibold text-zinc-300"
+              >
+                Nombre del grupo
+              </label>
+              <div className="relative">
+                <Users className="w-4 h-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <input
+                  id="group-name"
+                  type="text"
+                  required
+                  maxLength={40}
+                  value={groupName}
+                  onChange={(e) => setGroupName(e.target.value)}
+                  placeholder="Ej: Los de siempre"
+                  className="w-full rounded-xl bg-zinc-950 border border-zinc-800 pl-10 pr-3.5 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-lime-400/60"
+                />
+              </div>
+              <p className="text-[11px] text-zinc-500 flex items-center gap-1 pt-0.5">
+                <Coins className="w-3 h-3 text-lime-400" />
+                Empiezas con 1.000 monedas y generamos tu código de invitación.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-1.5">
+              <label
+                htmlFor="invite-code"
+                className="block text-xs font-semibold text-zinc-300"
+              >
+                Código de invitación (6 caracteres)
+              </label>
+              <div className="relative">
+                <KeyRound className="w-4 h-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <input
+                  id="invite-code"
+                  type="text"
+                  required
+                  maxLength={6}
+                  value={inviteCode}
+                  onChange={(e) =>
+                    setInviteCode(
+                      e.target.value.replace(/[^a-zA-Z0-9]/g, '').toUpperCase()
+                    )
+                  }
+                  placeholder="ABC123"
+                  className="w-full rounded-xl bg-zinc-950 border border-zinc-800 pl-10 pr-3.5 py-2.5 text-sm font-mono font-bold tracking-[0.25em] uppercase text-lime-300 placeholder:text-zinc-600 placeholder:tracking-normal placeholder:font-sans placeholder:font-normal focus:outline-none focus:border-lime-400/60"
+                />
+              </div>
+            </div>
+          )}
+
+          <div className="space-y-1.5">
+            <label
+              htmlFor="member-nickname"
+              className="block text-xs font-semibold text-zinc-300"
+            >
+              Tu apodo en este grupo
+            </label>
+            <input
+              id="member-nickname"
+              type="text"
+              required
+              maxLength={24}
+              value={nickname}
+              onChange={(e) => setNickname(e.target.value)}
+              placeholder="Ej: Marcos"
+              className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3.5 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-lime-400/60"
+            />
+          </div>
+
+          {error && (
+            <div
+              role="alert"
+              className="rounded-xl bg-rose-500/10 border border-rose-500/30 px-3.5 py-2.5 text-xs text-rose-300"
+            >
+              {error}
+            </div>
+          )}
+
+          <button
+            type="submit"
+            disabled={loading}
+            className="w-full py-3 rounded-xl bg-lime-400 hover:bg-lime-300 disabled:opacity-60 disabled:cursor-not-allowed text-zinc-950 font-black text-sm tracking-wide transition-colors shadow-[0_0_24px_rgba(163,230,53,0.25)] flex items-center justify-center gap-2"
+          >
+            {loading ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin" />
+                <span>
+                  {tab === 'create' ? 'Creando grupo...' : 'Uniéndote...'}
+                </span>
+              </>
+            ) : (
+              <span>
+                {tab === 'create' ? 'Crear grupo y empezar' : 'Unirme al grupo'}
+              </span>
+            )}
+          </button>
+        </form>
+      </div>
+    </div>
+  )
+
+  if (isModal) {
+    return (
+      <div
+        role="dialog"
+        aria-modal="true"
+        className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center px-4 py-6"
+      >
+        {card}
+      </div>
+    )
+  }
+
+  return (
+    <div className="min-h-dvh bg-zinc-950 text-zinc-100 flex items-center justify-center px-4 py-8">
+      {card}
+    </div>
+  )
+}
+````
+
 ## File: src/components/Header.tsx
 ````typescript
 import { useEffect, useRef, useState } from 'react'
@@ -7024,6 +6135,934 @@ export function formatClosesAtLabel(
 }
 ````
 
+## File: src/lib/shareUtils.ts
+````typescript
+import type { Bet, Group } from '../types/database'
+
+export function getGroupInviteUrl(inviteCode: string): string {
+  if (typeof window === 'undefined') {
+    return `/?join=${inviteCode}`
+  }
+  return `${window.location.origin}/?join=${inviteCode}`
+}
+
+export function buildActiveBetWhatsAppMessage(
+  bet: Pick<Bet, 'title' | 'option_a' | 'option_b'>,
+  inviteCode: string
+): string {
+  const url = getGroupInviteUrl(inviteCode)
+  return `🔥 Nueva apuesta en Pirra: "${bet.title}" (${bet.option_a} vs ${bet.option_b}) — Entra y empírrate antes de que cierre: ${url}`
+}
+
+export function buildWhatsAppShareMessage(
+  group: Pick<Group, 'name' | 'invite_code' | 'weekly_stake'>,
+  leaderInfo?: { nickname: string; balance: number } | null
+): string {
+  const inviteUrl = getGroupInviteUrl(group.invite_code)
+  const lines = [
+    `🍺🔥 *¡Únete a "${group.name}" en Pirra!*`,
+    leaderInfo
+      ? `👑 Ahora mismo manda *${leaderInfo.nickname}* con ${leaderInfo.balance.toLocaleString('es-ES')} 🪙.`
+      : `🎯 Demuestra quién manda en las apuestas del grupo.`,
+    `🤝 *El Pacto Semanal:* ${group.weekly_stake}`,
+    `👇 Entra aquí antes de que cierre la semana:\n${inviteUrl}`,
+  ]
+  return lines.join('\n\n')
+}
+
+export async function copyTextToClipboard(text: string): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(text)
+  } catch {
+    const textarea = document.createElement('textarea')
+    textarea.value = text
+    textarea.style.position = 'fixed'
+    textarea.style.opacity = '0'
+    document.body.appendChild(textarea)
+    textarea.select()
+    document.execCommand('copy')
+    document.body.removeChild(textarea)
+  }
+}
+
+export type WhatsAppShareResult = 'whatsapp' | 'copied'
+
+export async function shareOnWhatsApp(
+  message: string
+): Promise<WhatsAppShareResult> {
+  const waUrl = `https://wa.me/?text=${encodeURIComponent(message)}`
+
+  try {
+    const opened = window.open(waUrl, '_blank', 'noopener,noreferrer')
+    if (opened) {
+      return 'whatsapp'
+    }
+  } catch {
+    // Fallback to clipboard below
+  }
+
+  await copyTextToClipboard(message)
+  return 'copied'
+}
+````
+
+## File: src/lib/storyCardGenerator.ts
+````typescript
+import type { BetOption } from '../types/database'
+
+export interface ResolvedBetStoryPayload {
+  kind: 'resolved-bet'
+  groupName: string
+  title: string
+  winnerLabel: string
+  winnerOption: BetOption | null
+  totalPot: number
+  participantCount?: number
+  winnerPercent?: number
+  isDaily?: boolean
+  creatorNickname?: string
+}
+
+export interface WeeklyPodiumStoryPayload {
+  kind: 'weekly-podium'
+  groupName: string
+  weeklyStake: string
+  leader: { nickname: string; balance: number } | null
+  ruined: { nickname: string; balance: number } | null
+  weekLabel?: string
+  totalMembers?: number
+}
+
+export type StoryCardPayload =
+  | ResolvedBetStoryPayload
+  | WeeklyPodiumStoryPayload
+
+export type ShareStoryResult = 'shared' | 'downloaded' | 'cancelled'
+
+const STORY_WIDTH = 1080
+const STORY_HEIGHT = 1920
+const FONT_FAMILY =
+  'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif'
+
+function drawRoundedRect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number
+) {
+  const radius = Math.min(r, w / 2, h / 2)
+  ctx.beginPath()
+  ctx.moveTo(x + radius, y)
+  ctx.arcTo(x + w, y, x + w, y + h, radius)
+  ctx.arcTo(x + w, y + h, x, y + h, radius)
+  ctx.arcTo(x, y + h, x, y, radius)
+  ctx.arcTo(x, y, x + w, y, radius)
+  ctx.closePath()
+}
+
+function truncateLine(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxWidth: number
+): string {
+  if (ctx.measureText(text).width <= maxWidth) return text
+  const ellipsis = '…'
+  let truncated = text
+  while (
+    truncated.length > 1 &&
+    ctx.measureText(truncated + ellipsis).width > maxWidth
+  ) {
+    truncated = truncated.slice(0, -1)
+  }
+  return truncated.trimEnd() + ellipsis
+}
+
+function wrapText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxWidth: number,
+  maxLines: number
+): string[] {
+  const cleaned = text.replace(/\s+/g, ' ').trim()
+  if (!cleaned) return ['']
+
+  const words = cleaned.split(' ')
+  const lines: string[] = []
+  let currentLine = ''
+
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i]
+    const candidate = currentLine ? `${currentLine} ${word}` : word
+
+    if (ctx.measureText(candidate).width <= maxWidth) {
+      currentLine = candidate
+      continue
+    }
+
+    if (currentLine) {
+      lines.push(currentLine)
+      currentLine = word
+      if (lines.length === maxLines - 1) {
+        const remaining = words.slice(i).join(' ')
+        lines.push(truncateLine(ctx, remaining, maxWidth))
+        return lines
+      }
+    } else {
+      // Single very long word
+      if (lines.length === maxLines - 1) {
+        lines.push(truncateLine(ctx, words.slice(i).join(' '), maxWidth))
+        return lines
+      }
+      let slice = word
+      while (slice.length > 1 && ctx.measureText(slice).width > maxWidth) {
+        slice = slice.slice(0, -1)
+      }
+      lines.push(slice)
+      currentLine = word.slice(slice.length)
+    }
+  }
+
+  if (currentLine) {
+    lines.push(truncateLine(ctx, currentLine, maxWidth))
+  }
+
+  return lines.slice(0, maxLines)
+}
+
+function drawPill(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  text: string,
+  options: {
+    font: string
+    textColor: string
+    bgColor: string
+    borderColor: string
+    paddingX?: number
+    height?: number
+    maxWidth?: number
+  }
+): number {
+  const paddingX = options.paddingX ?? 30
+  const height = options.height ?? 58
+
+  ctx.save()
+  ctx.font = options.font
+  const displayText = options.maxWidth
+    ? truncateLine(ctx, text, options.maxWidth - paddingX * 2)
+    : text
+  const textWidth = ctx.measureText(displayText).width
+  const width = Math.ceil(textWidth + paddingX * 2)
+
+  drawRoundedRect(ctx, x, y, width, height, height / 2)
+  ctx.fillStyle = options.bgColor
+  ctx.fill()
+  ctx.lineWidth = 2
+  ctx.strokeStyle = options.borderColor
+  ctx.stroke()
+
+  ctx.fillStyle = options.textColor
+  ctx.textBaseline = 'middle'
+  ctx.textAlign = 'left'
+  ctx.fillText(displayText, x + paddingX, y + height / 2 + 1)
+  ctx.restore()
+
+  return width
+}
+
+function drawStoryBackground(
+  ctx: CanvasRenderingContext2D,
+  bottomGlowColor: string
+) {
+  // Base dark zinc-950
+  ctx.fillStyle = '#09090b'
+  ctx.fillRect(0, 0, STORY_WIDTH, STORY_HEIGHT)
+
+  // Top-right electric lime glow
+  const topGlow = ctx.createRadialGradient(
+    STORY_WIDTH * 0.85,
+    220,
+    40,
+    STORY_WIDTH * 0.85,
+    220,
+    780
+  )
+  topGlow.addColorStop(0, 'rgba(163, 230, 53, 0.22)')
+  topGlow.addColorStop(0.5, 'rgba(163, 230, 53, 0.06)')
+  topGlow.addColorStop(1, 'rgba(9, 9, 11, 0)')
+  ctx.fillStyle = topGlow
+  ctx.fillRect(0, 0, STORY_WIDTH, STORY_HEIGHT)
+
+  // Bottom-left secondary glow
+  const bottomGlow = ctx.createRadialGradient(
+    STORY_WIDTH * 0.16,
+    STORY_HEIGHT * 0.82,
+    40,
+    STORY_WIDTH * 0.16,
+    STORY_HEIGHT * 0.82,
+    740
+  )
+  bottomGlow.addColorStop(0, bottomGlowColor)
+  bottomGlow.addColorStop(1, 'rgba(9, 9, 11, 0)')
+  ctx.fillStyle = bottomGlow
+  ctx.fillRect(0, 0, STORY_WIDTH, STORY_HEIGHT)
+
+  // Subtle dot grid texture
+  ctx.save()
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.035)'
+  for (let gx = 48; gx < STORY_WIDTH; gx += 48) {
+    for (let gy = 48; gy < STORY_HEIGHT; gy += 48) {
+      ctx.beginPath()
+      ctx.arc(gx, gy, 1.5, 0, Math.PI * 2)
+      ctx.fill()
+    }
+  }
+  ctx.restore()
+
+  // Clean outer inset border
+  ctx.save()
+  drawRoundedRect(ctx, 36, 36, STORY_WIDTH - 72, STORY_HEIGHT - 72, 48)
+  ctx.lineWidth = 2
+  ctx.strokeStyle = 'rgba(163, 230, 53, 0.16)'
+  ctx.stroke()
+  ctx.restore()
+}
+
+function drawStoryHeader(ctx: CanvasRenderingContext2D, groupName: string) {
+  const topY = 96
+  const leftX = 84
+
+  // Logo badge
+  ctx.save()
+  ctx.shadowColor = 'rgba(163, 230, 53, 0.35)'
+  ctx.shadowBlur = 28
+  drawRoundedRect(ctx, leftX, topY, 84, 84, 24)
+  ctx.fillStyle = '#a3e635'
+  ctx.fill()
+  ctx.restore()
+
+  ctx.save()
+  ctx.fillStyle = '#09090b'
+  ctx.font = `900 50px ${FONT_FAMILY}`
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  ctx.fillText('P', leftX + 42, topY + 44)
+  ctx.restore()
+
+  // PIRRA wordmark + tagline
+  ctx.save()
+  ctx.textAlign = 'left'
+  ctx.textBaseline = 'top'
+  ctx.fillStyle = '#fafafa'
+  ctx.font = `900 38px ${FONT_FAMILY}`
+  ctx.fillText('PIRRA', leftX + 106, topY + 8)
+
+  ctx.fillStyle = '#71717a'
+  ctx.font = `700 20px ${FONT_FAMILY}`
+  ctx.fillText('APUESTAS SOCIALES', leftX + 106, topY + 54)
+  ctx.restore()
+
+  // Group name pill on right
+  const cleanGroup = groupName.trim() || 'Mi Grupo'
+  ctx.save()
+  const pillFont = `700 24px ${FONT_FAMILY}`
+  ctx.font = pillFont
+  const maxPillWidth = 420
+  const padX = 26
+  const label = truncateLine(ctx, cleanGroup, maxPillWidth - padX * 2)
+  const pillWidth = Math.ceil(ctx.measureText(label).width + padX * 2)
+  const pillX = STORY_WIDTH - 84 - pillWidth
+  const pillY = topY + 14
+
+  drawRoundedRect(ctx, pillX, pillY, pillWidth, 56, 28)
+  ctx.fillStyle = 'rgba(24, 24, 27, 0.92)'
+  ctx.fill()
+  ctx.lineWidth = 2
+  ctx.strokeStyle = 'rgba(63, 63, 70, 0.9)'
+  ctx.stroke()
+
+  ctx.fillStyle = '#e4e4e7'
+  ctx.textBaseline = 'middle'
+  ctx.textAlign = 'left'
+  ctx.fillText(label, pillX + padX, pillY + 29)
+  ctx.restore()
+}
+
+function drawStoryFooterWatermark(ctx: CanvasRenderingContext2D) {
+  const dividerY = 1664
+  const cleanHost =
+    typeof window !== 'undefined' && window.location.host
+      ? window.location.host
+      : 'pirra.pages.dev'
+
+  // Subtle gradient divider
+  const lineGrad = ctx.createLinearGradient(84, dividerY, STORY_WIDTH - 84, dividerY)
+  lineGrad.addColorStop(0, 'rgba(163, 230, 53, 0)')
+  lineGrad.addColorStop(0.5, 'rgba(163, 230, 53, 0.45)')
+  lineGrad.addColorStop(1, 'rgba(163, 230, 53, 0)')
+  ctx.fillStyle = lineGrad
+  ctx.fillRect(84, dividerY, STORY_WIDTH - 168, 2)
+
+  // Watermark brand
+  ctx.save()
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+
+  // Large watermark wordmark
+  ctx.fillStyle = '#a3e635'
+  ctx.font = `900 50px ${FONT_FAMILY}`
+  ctx.fillText('PIRRA', STORY_WIDTH / 2, 1724)
+
+  // Prominent clean domain pill
+  const hostFont = `800 28px ${FONT_FAMILY}`
+  ctx.font = hostFont
+  const hostPaddingX = 32
+  const hostHeight = 52
+  const hostText = truncateLine(ctx, cleanHost, STORY_WIDTH - 240)
+  const hostWidth = Math.ceil(ctx.measureText(hostText).width + hostPaddingX * 2)
+  const hostX = Math.round((STORY_WIDTH - hostWidth) / 2)
+  const hostY = 1764
+
+  drawRoundedRect(ctx, hostX, hostY, hostWidth, hostHeight, hostHeight / 2)
+  ctx.fillStyle = 'rgba(163, 230, 53, 0.14)'
+  ctx.fill()
+  ctx.lineWidth = 2
+  ctx.strokeStyle = 'rgba(163, 230, 53, 0.45)'
+  ctx.stroke()
+
+  ctx.fillStyle = '#ecfccb'
+  ctx.fillText(hostText, STORY_WIDTH / 2, hostY + hostHeight / 2 + 1)
+
+  ctx.fillStyle = '#71717a'
+  ctx.font = `600 22px ${FONT_FAMILY}`
+  ctx.fillText(
+    'Empirra con tu grupo · Apuestas entre amigos',
+    STORY_WIDTH / 2,
+    1846
+  )
+  ctx.restore()
+}
+
+function renderResolvedBetStory(
+  ctx: CanvasRenderingContext2D,
+  payload: ResolvedBetStoryPayload
+) {
+  drawStoryBackground(ctx, 'rgba(163, 230, 53, 0.14)')
+  drawStoryHeader(ctx, payload.groupName)
+
+  const contentX = 84
+  const contentW = STORY_WIDTH - contentX * 2
+  let cursorY = 264
+
+  // Eyebrow badge
+  const eyebrowText = payload.isDaily
+    ? '✨  APUESTA DEL DÍA · RESUELTA'
+    : '✓  APUESTA RESUELTA'
+  drawPill(ctx, contentX, cursorY, eyebrowText, {
+    font: `800 24px ${FONT_FAMILY}`,
+    textColor: payload.isDaily ? '#fde68a' : '#bef264',
+    bgColor: payload.isDaily
+      ? 'rgba(251, 191, 36, 0.16)'
+      : 'rgba(163, 230, 53, 0.14)',
+    borderColor: payload.isDaily
+      ? 'rgba(251, 191, 36, 0.42)'
+      : 'rgba(163, 230, 53, 0.4)',
+    height: 60,
+    paddingX: 30,
+  })
+  cursorY += 102
+
+  // Bet Title
+  const titleFontSize =
+    payload.title.length > 85 ? 48 : payload.title.length > 48 ? 56 : 66
+  const titleLineHeight = Math.round(titleFontSize * 1.24)
+  ctx.save()
+  ctx.font = `900 ${titleFontSize}px ${FONT_FAMILY}`
+  ctx.fillStyle = '#fafafa'
+  ctx.textAlign = 'left'
+  ctx.textBaseline = 'top'
+
+  const titleLines = wrapText(ctx, payload.title, contentW, 4)
+  for (const line of titleLines) {
+    ctx.fillText(line, contentX, cursorY)
+    cursorY += titleLineHeight
+  }
+  ctx.restore()
+
+  if (payload.creatorNickname) {
+    cursorY += 12
+    ctx.save()
+    ctx.font = `600 26px ${FONT_FAMILY}`
+    ctx.fillStyle = '#a1a1aa'
+    ctx.textAlign = 'left'
+    ctx.textBaseline = 'top'
+    ctx.fillText(`Propuesta por @${payload.creatorNickname}`, contentX, cursorY)
+    ctx.restore()
+    cursorY += 54
+  } else {
+    cursorY += 28
+  }
+
+  // Hero Winner Card
+  cursorY = Math.max(cursorY + 24, 690)
+  const winnerFontSize = payload.winnerLabel.length > 36 ? 48 : 58
+  const winnerLineHeight = Math.round(winnerFontSize * 1.22)
+
+  ctx.save()
+  ctx.font = `900 ${winnerFontSize}px ${FONT_FAMILY}`
+  const winnerLines = wrapText(ctx, payload.winnerLabel, contentW - 104, 3)
+  ctx.restore()
+
+  const winnerCardH = 152 + winnerLines.length * winnerLineHeight + 52
+
+  ctx.save()
+  ctx.shadowColor = 'rgba(163, 230, 53, 0.22)'
+  ctx.shadowBlur = 44
+  drawRoundedRect(ctx, contentX, cursorY, contentW, winnerCardH, 40)
+  const winnerGrad = ctx.createLinearGradient(
+    contentX,
+    cursorY,
+    contentX + contentW,
+    cursorY + winnerCardH
+  )
+  winnerGrad.addColorStop(0, 'rgba(163, 230, 53, 0.20)')
+  winnerGrad.addColorStop(0.55, 'rgba(24, 24, 27, 0.96)')
+  winnerGrad.addColorStop(1, 'rgba(16, 185, 129, 0.14)')
+  ctx.fillStyle = winnerGrad
+  ctx.fill()
+  ctx.restore()
+
+  ctx.save()
+  drawRoundedRect(ctx, contentX, cursorY, contentW, winnerCardH, 40)
+  ctx.lineWidth = 3
+  ctx.strokeStyle = 'rgba(163, 230, 53, 0.6)'
+  ctx.stroke()
+  ctx.restore()
+
+  // Winner card header row
+  const winnerLabelText = payload.winnerOption
+    ? `🏆  OPCIÓN GANADORA (${payload.winnerOption})`
+    : '🏆  OPCIÓN GANADORA'
+  ctx.save()
+  ctx.font = `900 26px ${FONT_FAMILY}`
+  ctx.fillStyle = '#a3e635'
+  ctx.textAlign = 'left'
+  ctx.textBaseline = 'top'
+  ctx.fillText(winnerLabelText, contentX + 52, cursorY + 48)
+  ctx.restore()
+
+  if (
+    typeof payload.winnerPercent === 'number' &&
+    payload.winnerPercent > 0
+  ) {
+    const pctText = `${payload.winnerPercent}% del bote`
+    ctx.save()
+    ctx.font = `800 24px ${FONT_FAMILY}`
+    const pctW = Math.ceil(ctx.measureText(pctText).width + 44)
+    ctx.restore()
+    drawPill(
+      ctx,
+      contentX + contentW - 52 - pctW,
+      cursorY + 34,
+      pctText,
+      {
+        font: `800 24px ${FONT_FAMILY}`,
+        textColor: '#09090b',
+        bgColor: '#a3e635',
+        borderColor: '#a3e635',
+        height: 50,
+        paddingX: 22,
+      }
+    )
+  }
+
+  // Winner text lines
+  ctx.save()
+  ctx.font = `900 ${winnerFontSize}px ${FONT_FAMILY}`
+  ctx.fillStyle = '#ecfccb'
+  ctx.textAlign = 'left'
+  ctx.textBaseline = 'top'
+  let winnerTextY = cursorY + 118
+  for (const line of winnerLines) {
+    ctx.fillText(line, contentX + 52, winnerTextY)
+    winnerTextY += winnerLineHeight
+  }
+  ctx.restore()
+
+  cursorY += winnerCardH + 40
+
+  // Total Pot Card
+  const potCardH = 264
+  ctx.save()
+  drawRoundedRect(ctx, contentX, cursorY, contentW, potCardH, 36)
+  ctx.fillStyle = 'rgba(24, 24, 27, 0.92)'
+  ctx.fill()
+  ctx.lineWidth = 2
+  ctx.strokeStyle = 'rgba(63, 63, 70, 0.85)'
+  ctx.stroke()
+
+  // Left lime accent bar
+  drawRoundedRect(ctx, contentX + 28, cursorY + 44, 10, potCardH - 88, 5)
+  ctx.fillStyle = '#a3e635'
+  ctx.fill()
+
+  ctx.textAlign = 'left'
+  ctx.textBaseline = 'top'
+  ctx.fillStyle = '#a1a1aa'
+  ctx.font = `800 26px ${FONT_FAMILY}`
+  ctx.fillText('BOTE TOTAL EN JUEGO', contentX + 68, cursorY + 48)
+
+  ctx.fillStyle = '#a3e635'
+  ctx.font = `900 84px ${FONT_FAMILY}`
+  ctx.fillText(
+    `${payload.totalPot.toLocaleString('es-ES')} 🪙`,
+    contentX + 68,
+    cursorY + 100
+  )
+
+  if (typeof payload.participantCount === 'number' && payload.participantCount > 0) {
+    const label =
+      payload.participantCount === 1
+        ? '1 colega se empirró'
+        : `${payload.participantCount} colegas se empirraron`
+    ctx.fillStyle = '#d4d4d8'
+    ctx.font = `600 26px ${FONT_FAMILY}`
+    ctx.fillText(`👥  ${label}`, contentX + 68, cursorY + 204)
+  }
+  ctx.restore()
+
+  drawStoryFooterWatermark(ctx)
+}
+
+function renderWeeklyPodiumStory(
+  ctx: CanvasRenderingContext2D,
+  payload: WeeklyPodiumStoryPayload
+) {
+  drawStoryBackground(ctx, 'rgba(244, 63, 94, 0.16)')
+  drawStoryHeader(ctx, payload.groupName)
+
+  const contentX = 84
+  const contentW = STORY_WIDTH - contentX * 2
+  let cursorY = 248
+
+  // Eyebrow badge
+  const eyebrow = payload.weekLabel
+    ? `🏆  ${payload.weekLabel.toUpperCase()}`
+    : '🏆  PODIO SEMANAL'
+  drawPill(ctx, contentX, cursorY, eyebrow, {
+    font: `800 24px ${FONT_FAMILY}`,
+    textColor: '#bef264',
+    bgColor: 'rgba(163, 230, 53, 0.14)',
+    borderColor: 'rgba(163, 230, 53, 0.4)',
+    height: 58,
+    paddingX: 28,
+  })
+  cursorY += 88
+
+  // Headline
+  ctx.save()
+  ctx.font = `900 60px ${FONT_FAMILY}`
+  ctx.fillStyle = '#fafafa'
+  ctx.textAlign = 'left'
+  ctx.textBaseline = 'top'
+  const headlineLines = wrapText(ctx, payload.groupName, contentW, 2)
+  for (const line of headlineLines) {
+    ctx.fillText(line, contentX, cursorY)
+    cursorY += 72
+  }
+  ctx.restore()
+
+  cursorY += 28
+
+  // 1. 👑 LÍDER Card
+  const leaderCardH = 310
+  ctx.save()
+  ctx.shadowColor = 'rgba(163, 230, 53, 0.22)'
+  ctx.shadowBlur = 40
+  drawRoundedRect(ctx, contentX, cursorY, contentW, leaderCardH, 38)
+  const leaderGrad = ctx.createLinearGradient(
+    contentX,
+    cursorY,
+    contentX + contentW,
+    cursorY + leaderCardH
+  )
+  leaderGrad.addColorStop(0, 'rgba(163, 230, 53, 0.20)')
+  leaderGrad.addColorStop(0.55, 'rgba(24, 24, 27, 0.96)')
+  leaderGrad.addColorStop(1, 'rgba(251, 191, 36, 0.14)')
+  ctx.fillStyle = leaderGrad
+  ctx.fill()
+  ctx.restore()
+
+  ctx.save()
+  drawRoundedRect(ctx, contentX, cursorY, contentW, leaderCardH, 38)
+  ctx.lineWidth = 3
+  ctx.strokeStyle = 'rgba(163, 230, 53, 0.6)'
+  ctx.stroke()
+  ctx.restore()
+
+  drawPill(ctx, contentX + 46, cursorY + 40, '👑  LÍDER', {
+    font: `900 24px ${FONT_FAMILY}`,
+    textColor: '#09090b',
+    bgColor: '#a3e635',
+    borderColor: '#a3e635',
+    height: 50,
+    paddingX: 24,
+  })
+
+  ctx.save()
+  ctx.textAlign = 'left'
+  ctx.textBaseline = 'top'
+  if (payload.leader) {
+    ctx.font = `900 62px ${FONT_FAMILY}`
+    ctx.fillStyle = '#fafafa'
+    ctx.fillText(
+      truncateLine(ctx, `@${payload.leader.nickname}`, contentW - 92),
+      contentX + 46,
+      cursorY + 114
+    )
+
+    ctx.font = `900 54px ${FONT_FAMILY}`
+    ctx.fillStyle = '#a3e635'
+    ctx.fillText(
+      `${payload.leader.balance.toLocaleString('es-ES')} 🪙`,
+      contentX + 46,
+      cursorY + 206
+    )
+  } else {
+    ctx.font = `700 38px ${FONT_FAMILY}`
+    ctx.fillStyle = '#a1a1aa'
+    ctx.fillText('Sin líder todavía', contentX + 46, cursorY + 144)
+  }
+  ctx.restore()
+
+  cursorY += leaderCardH + 34
+
+  // 2. 💀 ARRUINADO Card
+  const ruinedCardH = 310
+  ctx.save()
+  ctx.shadowColor = 'rgba(244, 63, 94, 0.18)'
+  ctx.shadowBlur = 36
+  drawRoundedRect(ctx, contentX, cursorY, contentW, ruinedCardH, 38)
+  const ruinedGrad = ctx.createLinearGradient(
+    contentX,
+    cursorY,
+    contentX + contentW,
+    cursorY + ruinedCardH
+  )
+  ruinedGrad.addColorStop(0, 'rgba(244, 63, 94, 0.18)')
+  ruinedGrad.addColorStop(0.65, 'rgba(24, 24, 27, 0.96)')
+  ruinedGrad.addColorStop(1, 'rgba(24, 24, 27, 0.98)')
+  ctx.fillStyle = ruinedGrad
+  ctx.fill()
+  ctx.restore()
+
+  ctx.save()
+  drawRoundedRect(ctx, contentX, cursorY, contentW, ruinedCardH, 38)
+  ctx.lineWidth = 3
+  ctx.strokeStyle = 'rgba(244, 63, 94, 0.5)'
+  ctx.stroke()
+  ctx.restore()
+
+  drawPill(ctx, contentX + 46, cursorY + 40, '💀  ARRUINADO', {
+    font: `900 24px ${FONT_FAMILY}`,
+    textColor: '#ffe4e6',
+    bgColor: 'rgba(244, 63, 94, 0.25)',
+    borderColor: 'rgba(244, 63, 94, 0.6)',
+    height: 50,
+    paddingX: 24,
+  })
+
+  ctx.save()
+  ctx.textAlign = 'left'
+  ctx.textBaseline = 'top'
+  if (payload.ruined) {
+    ctx.font = `900 60px ${FONT_FAMILY}`
+    ctx.fillStyle = '#fafafa'
+    ctx.fillText(
+      truncateLine(ctx, `@${payload.ruined.nickname}`, contentW - 92),
+      contentX + 46,
+      cursorY + 114
+    )
+
+    ctx.font = `900 52px ${FONT_FAMILY}`
+    ctx.fillStyle = '#fb7185'
+    ctx.fillText(
+      `${payload.ruined.balance.toLocaleString('es-ES')} 🪙`,
+      contentX + 46,
+      cursorY + 206
+    )
+  } else {
+    ctx.font = `700 36px ${FONT_FAMILY}`
+    ctx.fillStyle = '#a1a1aa'
+    ctx.fillText(
+      'Falta otro colega para el duelo',
+      contentX + 46,
+      cursorY + 144
+    )
+  }
+  ctx.restore()
+
+  cursorY += ruinedCardH + 38
+
+  // 3. 🤝 EL PACTO SEMANAL Card
+  const stakeFontSize = payload.weeklyStake.length > 62 ? 36 : 42
+  const stakeLineHeight = Math.round(stakeFontSize * 1.28)
+  ctx.save()
+  ctx.font = `800 ${stakeFontSize}px ${FONT_FAMILY}`
+  const stakeLines = wrapText(ctx, payload.weeklyStake, contentW - 116, 3)
+  ctx.restore()
+
+  const stakeCardH = Math.max(
+    230,
+    134 + stakeLines.length * stakeLineHeight + 48
+  )
+
+  ctx.save()
+  drawRoundedRect(ctx, contentX, cursorY, contentW, stakeCardH, 36)
+  ctx.fillStyle = 'rgba(24, 24, 27, 0.94)'
+  ctx.fill()
+  ctx.lineWidth = 2
+  ctx.strokeStyle = 'rgba(163, 230, 53, 0.3)'
+  ctx.stroke()
+
+  // Left lime accent bar
+  drawRoundedRect(ctx, contentX + 28, cursorY + 40, 10, stakeCardH - 80, 5)
+  ctx.fillStyle = '#a3e635'
+  ctx.fill()
+
+  ctx.textAlign = 'left'
+  ctx.textBaseline = 'top'
+  ctx.font = `900 24px ${FONT_FAMILY}`
+  ctx.fillStyle = '#a3e635'
+  ctx.fillText('🤝  EL PACTO SEMANAL', contentX + 68, cursorY + 46)
+
+  ctx.font = `800 ${stakeFontSize}px ${FONT_FAMILY}`
+  ctx.fillStyle = '#f4f4f5'
+  let stakeY = cursorY + 102
+  for (const line of stakeLines) {
+    ctx.fillText(line, contentX + 68, stakeY)
+    stakeY += stakeLineHeight
+  }
+  ctx.restore()
+
+  drawStoryFooterWatermark(ctx)
+}
+
+function slugify(value: string): string {
+  const cleaned = value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 32)
+  return cleaned || 'story'
+}
+
+export async function generateStoryCardPng(payload: StoryCardPayload): Promise<{
+  blob: Blob
+  fileName: string
+  title: string
+  text: string
+}> {
+  const canvas = document.createElement('canvas')
+  canvas.width = STORY_WIDTH
+  canvas.height = STORY_HEIGHT
+
+  const ctx = canvas.getContext('2d')
+  if (!ctx) {
+    throw new Error('No se pudo inicializar el lienzo para generar la imagen')
+  }
+
+  if (payload.kind === 'resolved-bet') {
+    renderResolvedBetStory(ctx, payload)
+  } else {
+    renderWeeklyPodiumStory(ctx, payload)
+  }
+
+  const blob = await new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob(
+      (result) => {
+        if (result) {
+          resolve(result)
+        } else {
+          reject(new Error('No se pudo exportar la tarjeta en formato PNG'))
+        }
+      },
+      'image/png',
+      1
+    )
+  })
+
+  if (payload.kind === 'resolved-bet') {
+    return {
+      blob,
+      fileName: `pirra-apuesta-${slugify(payload.title)}.png`,
+      title: `Pirra · ${payload.title}`,
+      text: `🏆 Ganó "${payload.winnerLabel}" con un bote de ${payload.totalPot.toLocaleString('es-ES')} 🪙 en Pirra`,
+    }
+  }
+
+  return {
+    blob,
+    fileName: `pirra-podio-${slugify(payload.groupName)}.png`,
+    title: `Pirra · Podio semanal de ${payload.groupName}`,
+    text: `🏆 Podio semanal de ${payload.groupName} en Pirra · Pacto: ${payload.weeklyStake}`,
+  }
+}
+
+function triggerPngDownload(blob: Blob, fileName: string) {
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = fileName
+  link.rel = 'noopener'
+  document.body.appendChild(link)
+  link.click()
+  document.body.removeChild(link)
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
+export async function shareOrDownloadStoryCard(
+  payload: StoryCardPayload
+): Promise<ShareStoryResult> {
+  const { blob, fileName, title, text } = await generateStoryCardPng(payload)
+  const file = new File([blob], fileName, { type: 'image/png' })
+
+  if (
+    typeof navigator !== 'undefined' &&
+    typeof navigator.share === 'function'
+  ) {
+    const canShareFiles =
+      typeof navigator.canShare === 'function'
+        ? navigator.canShare({ files: [file] })
+        : false
+
+    if (canShareFiles) {
+      try {
+        await navigator.share({
+          files: [file],
+          title,
+          text,
+        })
+        return 'shared'
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          return 'cancelled'
+        }
+        // Fallback to PNG download if native share fails unexpectedly
+      }
+    }
+  }
+
+  triggerPngDownload(blob, fileName)
+  return 'downloaded'
+}
+````
+
 ## File: src/lib/supabase.ts
 ````typescript
 import { createClient } from '@supabase/supabase-js'
@@ -7046,11 +7085,104 @@ export const supabase = createClient<Database>(
 )
 ````
 
+## File: src/index.css
+````css
+@import "tailwindcss";
+
+@layer base {
+  html {
+    color-scheme: dark;
+    background-color: #09090b;
+    color: #f4f4f5;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  body {
+    margin: 0;
+    min-height: 100dvh;
+    background-color: #09090b;
+    font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+}
+
+@keyframes pirra-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(-10px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.pirra-toast-in {
+  animation: pirra-toast-in 200ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+````
+
 ## File: .env.example
 ````
 VITE_SUPABASE_URL=https://tu-proyecto.supabase.co
 VITE_SUPABASE_ANON_KEY=tu-anon-key-aqui
 VITE_VAPID_PUBLIC_KEY=tu-vapid-public-key-aqui
+````
+
+## File: index.html
+````html
+<!doctype html>
+<html lang="es" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, viewport-fit=cover"
+    />
+    <title>Pirra — Apuestas sociales entre colegas</title>
+    <meta
+      name="description"
+      content="Lanza apuestas con tu grupo, empírrate sin dinero real y descubre quién manda esta semana."
+    />
+    <meta name="theme-color" content="#09090b" />
+
+    <!-- OpenGraph & Twitter preview -->
+    <meta property="og:type" content="website" />
+    <meta
+      property="og:title"
+      content="Pirra — Apuestas sociales entre colegas"
+    />
+    <meta
+      property="og:description"
+      content="Te han retado en Pirra 🔥 Entra al grupo, apuesta monedas virtuales y demuestra quién manda esta semana."
+    />
+    <meta property="og:image" content="/pwa-512x512.png" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta
+      name="twitter:title"
+      content="Pirra — Apuestas sociales entre colegas"
+    />
+    <meta
+      name="twitter:description"
+      content="Te han retado en Pirra 🔥 Entra al grupo, apuesta monedas virtuales y demuestra quién manda esta semana."
+    />
+    <meta name="twitter:image" content="/pwa-512x512.png" />
+
+    <!-- iOS PWA support -->
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta
+      name="apple-mobile-web-app-status-bar-style"
+      content="black-translucent"
+    />
+    <meta name="apple-mobile-web-app-title" content="Pirra" />
+
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+  </head>
+  <body class="bg-zinc-950 text-zinc-100 antialiased selection:bg-lime-400/30 selection:text-lime-200">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
 ````
 
 ## File: tsconfig.app.json
@@ -7152,11 +7284,404 @@ export default defineConfig({
 })
 ````
 
+## File: src/types/database.ts
+````typescript
+export type Json =
+  | string
+  | number
+  | boolean
+  | null
+  | { [key: string]: Json | undefined }
+  | Json[]
+
+export type BetStatus = 'open' | 'closed' | 'resolved'
+export type BetOption = 'A' | 'B'
+export type ReactionEmoji = '🔥' | '😂' | '💀' | '🤡'
+
+export const REACTION_EMOJIS: readonly ReactionEmoji[] = [
+  '🔥',
+  '😂',
+  '💀',
+  '🤡',
+] as const
+
+export type Database = {
+  public: {
+    Tables: {
+      groups: {
+        Row: {
+          id: string
+          name: string
+          invite_code: string
+          created_by: string
+          current_week_start: string
+          weekly_stake: string
+          created_at: string
+        }
+        Insert: {
+          id?: string
+          name: string
+          invite_code?: string
+          created_by: string
+          current_week_start?: string
+          weekly_stake?: string
+          created_at?: string
+        }
+        Update: {
+          id?: string
+          name?: string
+          invite_code?: string
+          created_by?: string
+          current_week_start?: string
+          weekly_stake?: string
+          created_at?: string
+        }
+        Relationships: []
+      }
+      group_members: {
+        Row: {
+          id: string
+          group_id: string
+          user_id: string
+          nickname: string
+          balance: number
+          last_rescue_at: string | null
+        }
+        Insert: {
+          id?: string
+          group_id: string
+          user_id: string
+          nickname: string
+          balance?: number
+          last_rescue_at?: string | null
+        }
+        Update: {
+          id?: string
+          group_id?: string
+          user_id?: string
+          nickname?: string
+          balance?: number
+          last_rescue_at?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: 'group_members_group_id_fkey'
+            columns: ['group_id']
+            isOneToOne: false
+            referencedRelation: 'groups'
+            referencedColumns: ['id']
+          },
+        ]
+      }
+      bets: {
+        Row: {
+          id: string
+          group_id: string
+          creator_id: string
+          title: string
+          option_a: string
+          option_b: string
+          is_daily: boolean
+          bonus_pot: number
+          closes_at: string
+          status: BetStatus
+          winner_option: BetOption | null
+          proof_image_url: string | null
+          created_at: string
+        }
+        Insert: {
+          id?: string
+          group_id: string
+          creator_id: string
+          title: string
+          option_a: string
+          option_b: string
+          is_daily?: boolean
+          bonus_pot?: number
+          closes_at: string
+          status?: BetStatus
+          winner_option?: BetOption | null
+          proof_image_url?: string | null
+          created_at?: string
+        }
+        Update: {
+          id?: string
+          group_id?: string
+          creator_id?: string
+          title?: string
+          option_a?: string
+          option_b?: string
+          is_daily?: boolean
+          bonus_pot?: number
+          closes_at?: string
+          status?: BetStatus
+          winner_option?: BetOption | null
+          proof_image_url?: string | null
+          created_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: 'bets_group_id_fkey'
+            columns: ['group_id']
+            isOneToOne: false
+            referencedRelation: 'groups'
+            referencedColumns: ['id']
+          },
+        ]
+      }
+      wagers: {
+        Row: {
+          id: string
+          bet_id: string
+          user_id: string
+          chosen_option: BetOption
+          amount: number
+          created_at: string
+        }
+        Insert: {
+          id?: string
+          bet_id: string
+          user_id: string
+          chosen_option: BetOption
+          amount: number
+          created_at?: string
+        }
+        Update: {
+          id?: string
+          bet_id?: string
+          user_id?: string
+          chosen_option?: BetOption
+          amount?: number
+          created_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: 'wagers_bet_id_fkey'
+            columns: ['bet_id']
+            isOneToOne: false
+            referencedRelation: 'bets'
+            referencedColumns: ['id']
+          },
+        ]
+      }
+      bet_reactions: {
+        Row: {
+          id: string
+          bet_id: string
+          user_id: string
+          emoji: ReactionEmoji
+          created_at: string
+        }
+        Insert: {
+          id?: string
+          bet_id: string
+          user_id: string
+          emoji: ReactionEmoji
+          created_at?: string
+        }
+        Update: {
+          id?: string
+          bet_id?: string
+          user_id?: string
+          emoji?: ReactionEmoji
+          created_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: 'bet_reactions_bet_id_fkey'
+            columns: ['bet_id']
+            isOneToOne: false
+            referencedRelation: 'bets'
+            referencedColumns: ['id']
+          },
+        ]
+      }
+      weekly_history: {
+        Row: {
+          id: string
+          group_id: string
+          week_start: string
+          winner_nickname: string
+          winner_balance: number
+          loser_nickname: string
+          loser_balance: number
+          created_at: string
+        }
+        Insert: {
+          id?: string
+          group_id: string
+          week_start: string
+          winner_nickname: string
+          winner_balance: number
+          loser_nickname: string
+          loser_balance: number
+          created_at?: string
+        }
+        Update: {
+          id?: string
+          group_id?: string
+          week_start?: string
+          winner_nickname?: string
+          winner_balance?: number
+          loser_nickname?: string
+          loser_balance?: number
+          created_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: 'weekly_history_group_id_fkey'
+            columns: ['group_id']
+            isOneToOne: false
+            referencedRelation: 'groups'
+            referencedColumns: ['id']
+          },
+        ]
+      }
+      push_subscriptions: {
+        Row: {
+          id: string
+          user_id: string
+          endpoint: string
+          p256dh: string
+          auth: string
+          created_at: string
+        }
+        Insert: {
+          id?: string
+          user_id: string
+          endpoint: string
+          p256dh: string
+          auth: string
+          created_at?: string
+        }
+        Update: {
+          id?: string
+          user_id?: string
+          endpoint?: string
+          p256dh?: string
+          auth?: string
+          created_at?: string
+        }
+        Relationships: []
+      }
+    }
+    Views: {
+      [_ in never]: never
+    }
+    Functions: {
+      is_group_member: {
+        Args: {
+          p_group_id: string
+        }
+        Returns: boolean
+      }
+      user_has_wager_on_bet: {
+        Args: {
+          p_bet_id: string
+        }
+        Returns: boolean
+      }
+      create_bet: {
+        Args: {
+          p_group_id: string
+          p_title: string
+          p_option_a: string
+          p_option_b: string
+          p_closes_at: string
+          p_is_daily?: boolean
+        }
+        Returns: Database['public']['Tables']['bets']['Row']
+      }
+      place_wager: {
+        Args: {
+          p_bet_id: string
+          p_option: BetOption
+          p_amount: number
+        }
+        Returns: Database['public']['Tables']['wagers']['Row']
+      }
+      resolve_bet: {
+        Args: {
+          p_bet_id: string
+          p_winner_option: BetOption
+          p_proof_url?: string | null
+        }
+        Returns: Database['public']['Tables']['bets']['Row']
+      }
+      claim_daily_rescue: {
+        Args: {
+          p_group_id: string
+        }
+        Returns: Database['public']['Tables']['group_members']['Row']
+      }
+      check_and_reset_week: {
+        Args: {
+          p_group_id: string
+        }
+        Returns: boolean
+      }
+      create_group_with_member: {
+        Args: {
+          p_name: string
+          p_nickname: string
+        }
+        Returns: Database['public']['Tables']['groups']['Row']
+      }
+      join_group_by_code: {
+        Args: {
+          p_invite_code: string
+          p_nickname: string
+        }
+        Returns: Database['public']['Tables']['groups']['Row']
+      }
+      update_group_stake: {
+        Args: {
+          p_group_id: string
+          p_stake: string
+        }
+        Returns: Database['public']['Tables']['groups']['Row']
+      }
+      get_group_bet_participant_counts: {
+        Args: {
+          p_group_id: string
+        }
+        Returns: {
+          bet_id: string
+          participant_count: number
+        }[]
+      }
+    }
+    Enums: {
+      [_ in never]: never
+    }
+    CompositeTypes: {
+      [_ in never]: never
+    }
+  }
+}
+
+export type Tables<T extends keyof Database['public']['Tables']> =
+  Database['public']['Tables'][T]['Row']
+export type TablesInsert<T extends keyof Database['public']['Tables']> =
+  Database['public']['Tables'][T]['Insert']
+export type TablesUpdate<T extends keyof Database['public']['Tables']> =
+  Database['public']['Tables'][T]['Update']
+
+export type Group = Tables<'groups'>
+export type GroupMember = Tables<'group_members'>
+export type Bet = Tables<'bets'>
+export type Wager = Tables<'wagers'>
+export type BetReaction = Tables<'bet_reactions'>
+export type WeeklyHistory = Tables<'weekly_history'>
+export type PushSubscriptionRow = Tables<'push_subscriptions'>
+````
+
 ## File: src/components/BetCard.tsx
 ````typescript
 import { useState } from 'react'
 import {
   Camera,
+  Check,
   CheckCircle2,
   ChevronDown,
   Clock,
@@ -7164,6 +7689,7 @@ import {
   Flame,
   Gavel,
   Lock,
+  MessageCircle,
   Sparkles,
   TrendingDown,
   TrendingUp,
@@ -7184,11 +7710,16 @@ import {
   type BetOption,
   type ReactionEmoji,
 } from '../types/database'
+import {
+  buildActiveBetWhatsAppMessage,
+  shareOnWhatsApp,
+} from '../lib/shareUtils'
 import { ShareCardButton } from './ShareCardButton'
 
 interface BetCardProps {
   item: EnrichedBet
   groupName: string
+  inviteCode: string
   currentUserId: string
   nowMs: number
   isFeaturedDaily?: boolean
@@ -7201,6 +7732,7 @@ interface BetCardProps {
 export function BetCard({
   item,
   groupName,
+  inviteCode,
   currentUserId,
   nowMs,
   isFeaturedDaily = false,
@@ -7218,6 +7750,16 @@ export function BetCard({
     reactions,
   } = item
   const [showResolvedWagers, setShowResolvedWagers] = useState(false)
+  const [waCopied, setWaCopied] = useState(false)
+
+  const handleShareActiveBet = async () => {
+    const message = buildActiveBetWhatsAppMessage(bet, inviteCode)
+    const result = await shareOnWhatsApp(message)
+    if (result === 'copied') {
+      setWaCopied(true)
+      window.setTimeout(() => setWaCopied(false), 2200)
+    }
+  }
 
   const stats = computeBetStats(bet, wagers, currentUserId)
   const countdown = formatCountdown(bet.closes_at, nowMs)
@@ -7875,17 +8417,43 @@ export function BetCard({
         </div>
       )}
 
-      {/* Botón Resolver apuesta (visible si el usuario es el creador o la apuesta ya cerró) */}
-      {canResolve && (
-        <div className="pt-2 border-t border-zinc-800/70">
-          <button
-            type="button"
-            onClick={() => onResolve(bet)}
-            className="w-full py-2.5 px-3.5 rounded-xl bg-amber-400/15 hover:bg-amber-400/20 active:scale-[0.99] border border-amber-400/35 text-xs font-extrabold text-amber-200 flex items-center justify-center gap-2 transition-all"
-          >
-            <Gavel className="w-3.5 h-3.5 text-amber-400" />
-            <span>Resolver apuesta</span>
-          </button>
+      {/* Acciones secundarias de apuesta activa: Picar por WhatsApp + Resolver */}
+      {(isOpenForWagering || canResolve) && (
+        <div
+          className={`pt-2 border-t border-zinc-800/70 ${
+            isOpenForWagering && canResolve ? 'grid grid-cols-2 gap-2' : 'block'
+          }`}
+        >
+          {isOpenForWagering && (
+            <button
+              type="button"
+              onClick={() => void handleShareActiveBet()}
+              className="w-full py-2 px-3 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/15 active:scale-[0.99] border border-emerald-500/25 text-xs font-bold text-emerald-300 flex items-center justify-center gap-1.5 transition-all"
+            >
+              {waCopied ? (
+                <>
+                  <Check className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">Copiado</span>
+                </>
+              ) : (
+                <>
+                  <MessageCircle className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">Picar al grupo</span>
+                </>
+              )}
+            </button>
+          )}
+
+          {canResolve && (
+            <button
+              type="button"
+              onClick={() => onResolve(bet)}
+              className="w-full py-2 px-3 rounded-xl bg-amber-400/15 hover:bg-amber-400/20 active:scale-[0.99] border border-amber-400/35 text-xs font-extrabold text-amber-200 flex items-center justify-center gap-1.5 transition-all"
+            >
+              <Gavel className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              <span className="truncate">Resolver apuesta</span>
+            </button>
+          )}
         </div>
       )}
     </article>
@@ -7898,15 +8466,25 @@ export function BetCard({
 import { useMemo, useState } from 'react'
 import {
   AlertCircle,
+  Check,
   Flame,
   Loader2,
+  MessageCircle,
   Plus,
   RefreshCw,
+  Sparkles,
   Trophy,
 } from 'lucide-react'
 import { type EnrichedBet, useNow } from '../hooks/useGroupBets'
 import { getOptionLabel } from '../lib/betUtils'
-import type { Bet, BetOption, ReactionEmoji, Wager } from '../types/database'
+import { buildWhatsAppShareMessage, shareOnWhatsApp } from '../lib/shareUtils'
+import type {
+  Bet,
+  BetOption,
+  Group,
+  ReactionEmoji,
+  Wager,
+} from '../types/database'
 import { BetCard } from './BetCard'
 import { EmpirrarModal } from './EmpirrarModal'
 import { ProofImageModal } from './ProofImageModal'
@@ -7917,7 +8495,8 @@ type FeedSubTab = 'activas' | 'resueltas'
 
 interface BetsFeedProps {
   bets: EnrichedBet[]
-  groupName: string
+  group: Group
+  memberCount: number | null
   loading: boolean
   refreshing: boolean
   error: string | null
@@ -7936,12 +8515,14 @@ interface BetsFeedProps {
   ) => Promise<Bet>
   onToggleReaction: (betId: string, emoji: ReactionEmoji) => Promise<void>
   onBalanceChanged: () => Promise<void>
+  onToast?: (message: string) => void
   onGoToCreate?: () => void
 }
 
 export function BetsFeed({
   bets,
-  groupName,
+  group,
+  memberCount,
   loading,
   refreshing,
   error,
@@ -7952,11 +8533,13 @@ export function BetsFeed({
   onResolveBet,
   onToggleReaction,
   onBalanceChanged,
+  onToast,
   onGoToCreate,
 }: BetsFeedProps) {
   const nowMs = useNow(1000)
 
   const [subTab, setSubTab] = useState<FeedSubTab>('activas')
+  const [inviteCopied, setInviteCopied] = useState(false)
   const [modalState, setModalState] = useState<{
     bet: Bet
     initialOption: BetOption
@@ -8005,6 +8588,7 @@ export function BetsFeed({
     amount: number
   ) => {
     await onPlaceWager(betId, option, amount)
+    onToast?.('🔥 ¡Empirrado!')
     await onBalanceChanged()
   }
 
@@ -8014,7 +8598,17 @@ export function BetsFeed({
     proofFile: File | null
   ) => {
     await onResolveBet(betId, winnerOption, proofFile)
+    onToast?.('⚖️ ¡Bote repartido!')
     await onBalanceChanged()
+  }
+
+  const handleInviteWhatsApp = async () => {
+    const message = buildWhatsAppShareMessage(group)
+    const result = await shareOnWhatsApp(message)
+    if (result === 'copied') {
+      setInviteCopied(true)
+      window.setTimeout(() => setInviteCopied(false), 2200)
+    }
   }
 
   if (loading) {
@@ -8061,7 +8655,8 @@ export function BetsFeed({
       {featuredDailyBet && (
         <BetCard
           item={featuredDailyBet}
-          groupName={groupName}
+          groupName={group.name}
+          inviteCode={group.invite_code}
           currentUserId={userId}
           nowMs={nowMs}
           isFeaturedDaily
@@ -8143,7 +8738,66 @@ export function BetsFeed({
       </div>
 
       {/* Lista de tarjetas o estado vacío */}
-      {displayedBets.length === 0 ? (
+      {bets.length === 0 && memberCount === 1 && subTab === 'activas' ? (
+        <div className="rounded-2xl bg-gradient-to-br from-lime-400/10 via-zinc-900/95 to-zinc-900 border border-lime-400/30 p-5 space-y-4 shadow-lg shadow-black/30">
+          <div className="flex items-start gap-3">
+            <div className="w-10 h-10 rounded-xl bg-lime-400/15 border border-lime-400/35 flex items-center justify-center shrink-0">
+              <Sparkles className="w-5 h-5 text-lime-400" />
+            </div>
+            <div className="space-y-1">
+              <h3 className="text-sm font-black text-zinc-50">
+                ¡Tu grupo ya está listo!
+              </h3>
+              <p className="text-xs text-zinc-400 leading-relaxed">
+                De momento estás solo en{' '}
+                <span className="font-semibold text-zinc-200">{group.name}</span>.
+                Arranca en 2 pasos rápidos:
+              </p>
+            </div>
+          </div>
+
+          <div className="space-y-2.5">
+            <div className="rounded-xl bg-zinc-950/80 border border-zinc-800/90 p-3.5 space-y-2.5">
+              <p className="text-xs font-bold text-zinc-100">
+                1. Pasa el enlace por WhatsApp
+              </p>
+              <button
+                type="button"
+                onClick={() => void handleInviteWhatsApp()}
+                className="w-full py-2.5 px-3.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 active:scale-[0.99] text-zinc-950 font-black text-xs flex items-center justify-center gap-2 transition-all shadow-[0_0_18px_rgba(16,185,129,0.22)]"
+              >
+                {inviteCopied ? (
+                  <>
+                    <Check className="w-4 h-4 stroke-[2.5]" />
+                    <span>¡Invitación copiada!</span>
+                  </>
+                ) : (
+                  <>
+                    <MessageCircle className="w-4 h-4 stroke-[2.5]" />
+                    <span>Invitar colegas por WhatsApp</span>
+                  </>
+                )}
+              </button>
+            </div>
+
+            <div className="rounded-xl bg-zinc-950/80 border border-zinc-800/90 p-3.5 space-y-2.5">
+              <p className="text-xs font-bold text-zinc-100">
+                2. Lanza la primera apuesta
+              </p>
+              {onGoToCreate && (
+                <button
+                  type="button"
+                  onClick={onGoToCreate}
+                  className="w-full py-2.5 px-3.5 rounded-xl bg-lime-400 hover:bg-lime-300 active:scale-[0.99] text-zinc-950 font-black text-xs flex items-center justify-center gap-1.5 transition-all shadow-[0_0_18px_rgba(163,230,53,0.22)]"
+                >
+                  <Plus className="w-4 h-4 stroke-[2.5]" />
+                  <span>Crear primera apuesta</span>
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      ) : displayedBets.length === 0 ? (
         <div className="rounded-2xl bg-zinc-900/60 border border-zinc-800/70 px-5 py-10 text-center space-y-3">
           <div className="w-11 h-11 rounded-2xl bg-zinc-800/90 border border-zinc-700/80 flex items-center justify-center mx-auto text-zinc-400">
             {subTab === 'activas' ? (
@@ -8184,7 +8838,8 @@ export function BetsFeed({
             <BetCard
               key={item.bet.id}
               item={item}
-              groupName={groupName}
+              groupName={group.name}
+              inviteCode={group.invite_code}
               currentUserId={userId}
               nowMs={nowMs}
               onEmpirrar={handleOpenEmpirrar}
@@ -8273,7 +8928,6 @@ export interface EnrichedBet {
 
 interface SendPushPayload {
   group_id: string
-  exclude_user_id: string | null
   title: string
   body: string
   url: string
@@ -8417,7 +9071,11 @@ async function queryGroupBets(
 
 let realtimeChannelSeq = 0
 
-export function useGroupBets(groupId: string | null, userId: string | null) {
+export function useGroupBets(
+  groupId: string | null,
+  userId: string | null,
+  onRealtimeBetResolved?: () => void
+) {
   const [bets, setBets] = useState<EnrichedBet[]>([])
   const [loadedKey, setLoadedKey] = useState<string | null>(null)
   const [refreshing, setRefreshing] = useState(false)
@@ -8427,6 +9085,10 @@ export function useGroupBets(groupId: string | null, userId: string | null) {
   useEffect(() => {
     betsRef.current = bets
   }, [bets])
+  const onRealtimeBetResolvedRef = useRef(onRealtimeBetResolved)
+  useEffect(() => {
+    onRealtimeBetResolvedRef.current = onRealtimeBetResolved
+  }, [onRealtimeBetResolved])
   const pendingReactionKeysRef = useRef<Set<string>>(new Set())
 
   const currentKey = groupId && userId ? `${groupId}:${userId}` : null
@@ -8438,6 +9100,7 @@ export function useGroupBets(groupId: string | null, userId: string | null) {
     let cancelled = false
     let latestRequestId = 0
     let refreshTimer: number | null = null
+    let resolvedNotifyTimer: number | null = null
 
     const fetchBets = (silent: boolean) => {
       const requestId = ++latestRequestId
@@ -8473,6 +9136,19 @@ export function useGroupBets(groupId: string | null, userId: string | null) {
       }, 150)
     }
 
+    const scheduleRealtimeBetResolved = () => {
+      if (cancelled) return
+      if (resolvedNotifyTimer !== null) {
+        window.clearTimeout(resolvedNotifyTimer)
+      }
+      resolvedNotifyTimer = window.setTimeout(() => {
+        resolvedNotifyTimer = null
+        if (!cancelled) {
+          onRealtimeBetResolvedRef.current?.()
+        }
+      }, 250)
+    }
+
     fetchBets(false)
 
     const channel = supabase
@@ -8485,7 +9161,16 @@ export function useGroupBets(groupId: string | null, userId: string | null) {
           table: 'bets',
           filter: `group_id=eq.${groupId}`,
         },
-        scheduleRealtimeRefresh
+        (payload) => {
+          scheduleRealtimeRefresh()
+          const nextBet = payload.new as Partial<Bet> | null
+          if (
+            nextBet?.status === 'resolved' ||
+            (payload.eventType === 'UPDATE' && !nextBet?.status)
+          ) {
+            scheduleRealtimeBetResolved()
+          }
+        }
       )
       .on(
         'postgres_changes',
@@ -8511,6 +9196,9 @@ export function useGroupBets(groupId: string | null, userId: string | null) {
       cancelled = true
       if (refreshTimer !== null) {
         window.clearTimeout(refreshTimer)
+      }
+      if (resolvedNotifyTimer !== null) {
+        window.clearTimeout(resolvedNotifyTimer)
       }
       void supabase.removeChannel(channel)
     }
@@ -8574,7 +9262,6 @@ export function useGroupBets(groupId: string | null, userId: string | null) {
 
       notifyGroupPush({
         group_id: createdBet.group_id,
-        exclude_user_id: userId ?? createdBet.creator_id,
         title: createdBet.is_daily
           ? '🔥 ¡Nueva Apuesta del Día!'
           : '🎲 ¡Nueva apuesta en tu grupo!',
@@ -8585,7 +9272,7 @@ export function useGroupBets(groupId: string | null, userId: string | null) {
       await refetch()
       return createdBet
     },
-    [groupId, userId, refetch]
+    [groupId, refetch]
   )
 
   const resolveBet = useCallback(
@@ -8646,7 +9333,6 @@ export function useGroupBets(groupId: string | null, userId: string | null) {
 
       notifyGroupPush({
         group_id: resolvedBet.group_id,
-        exclude_user_id: userId,
         title: '⚖️ ¡Apuesta resuelta!',
         body: `${resolvedBet.title} — Ganó: ${winningLabel}`,
         url: '/',
@@ -8655,7 +9341,7 @@ export function useGroupBets(groupId: string | null, userId: string | null) {
       await refetch()
       return resolvedBet
     },
-    [groupId, userId, refetch]
+    [groupId, refetch]
   )
 
   const toggleReaction = useCallback(
@@ -8829,401 +9515,9 @@ export function useGroupBets(groupId: string | null, userId: string | null) {
 }
 ````
 
-## File: src/types/database.ts
-````typescript
-export type Json =
-  | string
-  | number
-  | boolean
-  | null
-  | { [key: string]: Json | undefined }
-  | Json[]
-
-export type BetStatus = 'open' | 'closed' | 'resolved'
-export type BetOption = 'A' | 'B'
-export type ReactionEmoji = '🔥' | '😂' | '💀' | '🤡'
-
-export const REACTION_EMOJIS: readonly ReactionEmoji[] = [
-  '🔥',
-  '😂',
-  '💀',
-  '🤡',
-] as const
-
-export type Database = {
-  public: {
-    Tables: {
-      groups: {
-        Row: {
-          id: string
-          name: string
-          invite_code: string
-          created_by: string
-          current_week_start: string
-          weekly_stake: string
-          created_at: string
-        }
-        Insert: {
-          id?: string
-          name: string
-          invite_code?: string
-          created_by: string
-          current_week_start?: string
-          weekly_stake?: string
-          created_at?: string
-        }
-        Update: {
-          id?: string
-          name?: string
-          invite_code?: string
-          created_by?: string
-          current_week_start?: string
-          weekly_stake?: string
-          created_at?: string
-        }
-        Relationships: []
-      }
-      group_members: {
-        Row: {
-          id: string
-          group_id: string
-          user_id: string
-          nickname: string
-          balance: number
-          last_rescue_at: string | null
-        }
-        Insert: {
-          id?: string
-          group_id: string
-          user_id: string
-          nickname: string
-          balance?: number
-          last_rescue_at?: string | null
-        }
-        Update: {
-          id?: string
-          group_id?: string
-          user_id?: string
-          nickname?: string
-          balance?: number
-          last_rescue_at?: string | null
-        }
-        Relationships: [
-          {
-            foreignKeyName: 'group_members_group_id_fkey'
-            columns: ['group_id']
-            isOneToOne: false
-            referencedRelation: 'groups'
-            referencedColumns: ['id']
-          },
-        ]
-      }
-      bets: {
-        Row: {
-          id: string
-          group_id: string
-          creator_id: string
-          title: string
-          option_a: string
-          option_b: string
-          is_daily: boolean
-          bonus_pot: number
-          closes_at: string
-          status: BetStatus
-          winner_option: BetOption | null
-          proof_image_url: string | null
-          created_at: string
-        }
-        Insert: {
-          id?: string
-          group_id: string
-          creator_id: string
-          title: string
-          option_a: string
-          option_b: string
-          is_daily?: boolean
-          bonus_pot?: number
-          closes_at: string
-          status?: BetStatus
-          winner_option?: BetOption | null
-          proof_image_url?: string | null
-          created_at?: string
-        }
-        Update: {
-          id?: string
-          group_id?: string
-          creator_id?: string
-          title?: string
-          option_a?: string
-          option_b?: string
-          is_daily?: boolean
-          bonus_pot?: number
-          closes_at?: string
-          status?: BetStatus
-          winner_option?: BetOption | null
-          proof_image_url?: string | null
-          created_at?: string
-        }
-        Relationships: [
-          {
-            foreignKeyName: 'bets_group_id_fkey'
-            columns: ['group_id']
-            isOneToOne: false
-            referencedRelation: 'groups'
-            referencedColumns: ['id']
-          },
-        ]
-      }
-      wagers: {
-        Row: {
-          id: string
-          bet_id: string
-          user_id: string
-          chosen_option: BetOption
-          amount: number
-          created_at: string
-        }
-        Insert: {
-          id?: string
-          bet_id: string
-          user_id: string
-          chosen_option: BetOption
-          amount: number
-          created_at?: string
-        }
-        Update: {
-          id?: string
-          bet_id?: string
-          user_id?: string
-          chosen_option?: BetOption
-          amount?: number
-          created_at?: string
-        }
-        Relationships: [
-          {
-            foreignKeyName: 'wagers_bet_id_fkey'
-            columns: ['bet_id']
-            isOneToOne: false
-            referencedRelation: 'bets'
-            referencedColumns: ['id']
-          },
-        ]
-      }
-      bet_reactions: {
-        Row: {
-          id: string
-          bet_id: string
-          user_id: string
-          emoji: ReactionEmoji
-          created_at: string
-        }
-        Insert: {
-          id?: string
-          bet_id: string
-          user_id: string
-          emoji: ReactionEmoji
-          created_at?: string
-        }
-        Update: {
-          id?: string
-          bet_id?: string
-          user_id?: string
-          emoji?: ReactionEmoji
-          created_at?: string
-        }
-        Relationships: [
-          {
-            foreignKeyName: 'bet_reactions_bet_id_fkey'
-            columns: ['bet_id']
-            isOneToOne: false
-            referencedRelation: 'bets'
-            referencedColumns: ['id']
-          },
-        ]
-      }
-      weekly_history: {
-        Row: {
-          id: string
-          group_id: string
-          week_start: string
-          winner_nickname: string
-          winner_balance: number
-          loser_nickname: string
-          loser_balance: number
-          created_at: string
-        }
-        Insert: {
-          id?: string
-          group_id: string
-          week_start: string
-          winner_nickname: string
-          winner_balance: number
-          loser_nickname: string
-          loser_balance: number
-          created_at?: string
-        }
-        Update: {
-          id?: string
-          group_id?: string
-          week_start?: string
-          winner_nickname?: string
-          winner_balance?: number
-          loser_nickname?: string
-          loser_balance?: number
-          created_at?: string
-        }
-        Relationships: [
-          {
-            foreignKeyName: 'weekly_history_group_id_fkey'
-            columns: ['group_id']
-            isOneToOne: false
-            referencedRelation: 'groups'
-            referencedColumns: ['id']
-          },
-        ]
-      }
-      push_subscriptions: {
-        Row: {
-          id: string
-          user_id: string
-          endpoint: string
-          p256dh: string
-          auth: string
-          created_at: string
-        }
-        Insert: {
-          id?: string
-          user_id: string
-          endpoint: string
-          p256dh: string
-          auth: string
-          created_at?: string
-        }
-        Update: {
-          id?: string
-          user_id?: string
-          endpoint?: string
-          p256dh?: string
-          auth?: string
-          created_at?: string
-        }
-        Relationships: []
-      }
-    }
-    Views: {
-      [_ in never]: never
-    }
-    Functions: {
-      is_group_member: {
-        Args: {
-          p_group_id: string
-        }
-        Returns: boolean
-      }
-      user_has_wager_on_bet: {
-        Args: {
-          p_bet_id: string
-        }
-        Returns: boolean
-      }
-      create_bet: {
-        Args: {
-          p_group_id: string
-          p_title: string
-          p_option_a: string
-          p_option_b: string
-          p_closes_at: string
-          p_is_daily?: boolean
-        }
-        Returns: Database['public']['Tables']['bets']['Row']
-      }
-      place_wager: {
-        Args: {
-          p_bet_id: string
-          p_option: BetOption
-          p_amount: number
-        }
-        Returns: Database['public']['Tables']['wagers']['Row']
-      }
-      resolve_bet: {
-        Args: {
-          p_bet_id: string
-          p_winner_option: BetOption
-          p_proof_url?: string | null
-        }
-        Returns: Database['public']['Tables']['bets']['Row']
-      }
-      claim_daily_rescue: {
-        Args: {
-          p_group_id: string
-        }
-        Returns: Database['public']['Tables']['group_members']['Row']
-      }
-      check_and_reset_week: {
-        Args: {
-          p_group_id: string
-        }
-        Returns: boolean
-      }
-      create_group_with_member: {
-        Args: {
-          p_name: string
-          p_nickname: string
-        }
-        Returns: Database['public']['Tables']['groups']['Row']
-      }
-      join_group_by_code: {
-        Args: {
-          p_invite_code: string
-          p_nickname: string
-        }
-        Returns: Database['public']['Tables']['groups']['Row']
-      }
-      update_group_stake: {
-        Args: {
-          p_group_id: string
-          p_stake: string
-        }
-        Returns: Database['public']['Tables']['groups']['Row']
-      }
-      get_group_bet_participant_counts: {
-        Args: {
-          p_group_id: string
-        }
-        Returns: {
-          bet_id: string
-          participant_count: number
-        }[]
-      }
-    }
-    Enums: {
-      [_ in never]: never
-    }
-    CompositeTypes: {
-      [_ in never]: never
-    }
-  }
-}
-
-export type Tables<T extends keyof Database['public']['Tables']> =
-  Database['public']['Tables'][T]['Row']
-export type TablesInsert<T extends keyof Database['public']['Tables']> =
-  Database['public']['Tables'][T]['Insert']
-export type TablesUpdate<T extends keyof Database['public']['Tables']> =
-  Database['public']['Tables'][T]['Update']
-
-export type Group = Tables<'groups'>
-export type GroupMember = Tables<'group_members'>
-export type Bet = Tables<'bets'>
-export type Wager = Tables<'wagers'>
-export type BetReaction = Tables<'bet_reactions'>
-export type WeeklyHistory = Tables<'weekly_history'>
-export type PushSubscriptionRow = Tables<'push_subscriptions'>
-````
-
 ## File: src/App.tsx
 ````typescript
-import { useCallback, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Flame, Plus, Trophy, Loader2 } from 'lucide-react'
 import { usePirraSession } from './hooks/usePirraSession'
 import { useGroupBets } from './hooks/useGroupBets'
@@ -9234,6 +9528,7 @@ import { Header } from './components/Header'
 import { BetsFeed } from './components/BetsFeed'
 import { CreateBetForm } from './components/CreateBetForm'
 import { RankingTab } from './components/RankingTab'
+import { Toast } from './components/Toast'
 
 type Tab = 'apuestas' | 'crear' | 'ranking'
 
@@ -9255,19 +9550,36 @@ export function App() {
 
   const [activeTab, setActiveTab] = useState<Tab>('apuestas')
   const [showGroupModal, setShowGroupModal] = useState(false)
+  const [toast, setToast] = useState<{ id: number; message: string } | null>(
+    null
+  )
+  const toastTimerRef = useRef<number | null>(null)
 
-  const {
-    bets,
-    activeFreeBetsCount,
-    loading: betsLoading,
-    refreshing: betsRefreshing,
-    error: betsError,
-    refetch: refetchBets,
-    placeWager,
-    createBet,
-    resolveBet,
-    toggleReaction,
-  } = useGroupBets(activeMembership?.group.id ?? null, user?.id ?? null)
+  const showToast = useCallback((message: string) => {
+    navigator.vibrate?.(20)
+    setToast({ id: Date.now(), message })
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current)
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast(null)
+      toastTimerRef.current = null
+    }, 2600)
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current)
+      }
+    }
+  }, [])
+
+  const rawFullName = user?.user_metadata?.full_name
+  const suggestedNickname =
+    typeof rawFullName === 'string'
+      ? (rawFullName.trim().split(/\s+/)[0]?.slice(0, 24) ?? '')
+      : ''
 
   const {
     members: rankingMembers,
@@ -9283,6 +9595,27 @@ export function App() {
   const handleBalanceChanged = useCallback(async () => {
     await Promise.all([refreshMemberships(), refetchRanking()])
   }, [refreshMemberships, refetchRanking])
+
+  const handleRealtimeBetResolved = useCallback(() => {
+    void handleBalanceChanged()
+  }, [handleBalanceChanged])
+
+  const {
+    bets,
+    activeFreeBetsCount,
+    loading: betsLoading,
+    refreshing: betsRefreshing,
+    error: betsError,
+    refetch: refetchBets,
+    placeWager,
+    createBet,
+    resolveBet,
+    toggleReaction,
+  } = useGroupBets(
+    activeMembership?.group.id ?? null,
+    user?.id ?? null,
+    handleRealtimeBetResolved
+  )
 
   if (authLoading || (user && groupsLoading && memberships.length === 0)) {
     return (
@@ -9303,6 +9636,7 @@ export function App() {
     return (
       <GroupOnboarding
         initialInviteCode={pendingJoinCode}
+        defaultNickname={suggestedNickname}
         userEmail={user.email}
         onCreateGroup={createGroup}
         onJoinGroup={joinGroup}
@@ -9313,6 +9647,7 @@ export function App() {
 
   return (
     <div className="min-h-dvh bg-zinc-950 text-zinc-100">
+      <Toast message={toast?.message ?? null} toastKey={toast?.id} />
       <div className="max-w-md mx-auto min-h-dvh flex flex-col relative border-x border-zinc-900/80 bg-zinc-950">
         {/* Cabecera */}
         <Header
@@ -9328,7 +9663,8 @@ export function App() {
           {activeTab === 'apuestas' && (
             <BetsFeed
               bets={bets}
-              groupName={activeMembership.group.name}
+              group={activeMembership.group}
+              memberCount={rankingLoading ? null : rankingMembers.length}
               loading={betsLoading}
               refreshing={betsRefreshing}
               error={betsError}
@@ -9339,6 +9675,7 @@ export function App() {
               onResolveBet={resolveBet}
               onToggleReaction={toggleReaction}
               onBalanceChanged={handleBalanceChanged}
+              onToast={showToast}
               onGoToCreate={() => setActiveTab('crear')}
             />
           )}
@@ -9347,7 +9684,10 @@ export function App() {
             <CreateBetForm
               activeFreeBetsCount={activeFreeBetsCount}
               onCreateBet={createBet}
-              onSuccessRedirect={() => setActiveTab('apuestas')}
+              onSuccessRedirect={() => {
+                showToast('🚀 ¡Apuesta lanzada!')
+                setActiveTab('apuestas')
+              }}
             />
           )}
 
@@ -9433,6 +9773,7 @@ export function App() {
         <GroupOnboarding
           isModal
           initialInviteCode={pendingJoinCode}
+          defaultNickname={suggestedNickname}
           onCreateGroup={createGroup}
           onJoinGroup={joinGroup}
           onClose={() => {
