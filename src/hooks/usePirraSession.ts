@@ -35,8 +35,16 @@ function readJoinCodeFromStorage(): string | null {
   }
 }
 
-function readPendingJoinCode(): string | null {
-  return readJoinCodeFromUrl() ?? readJoinCodeFromStorage()
+function writeJoinCodeToStorage(code: string | null): void {
+  try {
+    if (code) {
+      sessionStorage.setItem(PENDING_JOIN_CODE_STORAGE_KEY, code)
+    } else {
+      sessionStorage.removeItem(PENDING_JOIN_CODE_STORAGE_KEY)
+    }
+  } catch {
+    // Ignore storage errors (e.g. private browsing)
+  }
 }
 
 function clearJoinCodeFromUrl(): void {
@@ -48,13 +56,19 @@ function clearJoinCodeFromUrl(): void {
   window.history.replaceState({}, '', next)
 }
 
+function readAndCleanInitialJoinCode(): string | null {
+  const fromUrl = readJoinCodeFromUrl()
+  if (fromUrl) {
+    writeJoinCodeToStorage(fromUrl)
+    clearJoinCodeFromUrl()
+    return fromUrl
+  }
+  return readJoinCodeFromStorage()
+}
+
 function clearPendingJoinCode(): void {
   clearJoinCodeFromUrl()
-  try {
-    sessionStorage.removeItem(PENDING_JOIN_CODE_STORAGE_KEY)
-  } catch {
-    // Ignore storage errors (e.g. private browsing)
-  }
+  writeJoinCodeToStorage(null)
 }
 
 function readStoredActiveGroupId(): string | null {
@@ -86,10 +100,16 @@ export function usePirraSession() {
     readStoredActiveGroupId()
   )
   const [pendingJoinCode, setPendingJoinCode] = useState<string | null>(() =>
-    readPendingJoinCode()
+    readAndCleanInitialJoinCode()
   )
+  const [passwordRecoveryPending, setPasswordRecoveryPending] = useState(false)
 
+  const pendingJoinCodeRef = useRef<string | null>(pendingJoinCode)
   const checkedWeekForGroupRef = useRef<string | null>(null)
+
+  useEffect(() => {
+    pendingJoinCodeRef.current = pendingJoinCode
+  }, [pendingJoinCode])
 
   const user: User | null = session?.user ?? null
 
@@ -124,7 +144,11 @@ export function usePirraSession() {
 
       setMemberships(valid)
 
-      const currentJoinCode = readPendingJoinCode()
+      const currentJoinCode =
+        pendingJoinCodeRef.current ?? readJoinCodeFromStorage()
+      // Una vez hay sesión activa, no mantenemos el código en sessionStorage
+      writeJoinCodeToStorage(null)
+
       const invitedMatch = currentJoinCode
         ? valid.find((m) => m.group.invite_code.toUpperCase() === currentJoinCode)
         : undefined
@@ -132,6 +156,7 @@ export function usePirraSession() {
       if (invitedMatch) {
         writeStoredActiveGroupId(invitedMatch.group.id)
         setActiveGroupId(invitedMatch.group.id)
+        pendingJoinCodeRef.current = null
         setPendingJoinCode(null)
         clearPendingJoinCode()
       } else {
@@ -165,16 +190,21 @@ export function usePirraSession() {
 
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+    } = supabase.auth.onAuthStateChange((event, nextSession) => {
       if (!mounted) return
       setSession(nextSession)
       setAuthLoading(false)
+
+      if (event === 'PASSWORD_RECOVERY') {
+        setPasswordRecoveryPending(true)
+      }
 
       if (nextSession?.user) {
         void fetchMemberships(nextSession.user.id)
       } else {
         setMemberships([])
         setActiveGroupId(null)
+        setPasswordRecoveryPending(false)
         checkedWeekForGroupRef.current = null
       }
     })
@@ -252,6 +282,7 @@ export function usePirraSession() {
       writeStoredActiveGroupId(joinedGroup.id)
       setActiveGroupId(joinedGroup.id)
       checkedWeekForGroupRef.current = null
+      pendingJoinCodeRef.current = null
       setPendingJoinCode(null)
       clearPendingJoinCode()
       await fetchMemberships(user.id)
@@ -261,8 +292,13 @@ export function usePirraSession() {
   )
 
   const dismissPendingJoin = useCallback(() => {
+    pendingJoinCodeRef.current = null
     setPendingJoinCode(null)
     clearPendingJoinCode()
+  }, [])
+
+  const clearPasswordRecovery = useCallback(() => {
+    setPasswordRecoveryPending(false)
   }, [])
 
   const signOut = useCallback(async () => {
@@ -270,6 +306,7 @@ export function usePirraSession() {
     writeStoredActiveGroupId(null)
     setActiveGroupId(null)
     setMemberships([])
+    setPasswordRecoveryPending(false)
     checkedWeekForGroupRef.current = null
   }, [])
 
@@ -313,10 +350,12 @@ export function usePirraSession() {
     memberships,
     activeMembership,
     pendingJoinCode,
+    passwordRecoveryPending,
     selectGroup,
     createGroup,
     joinGroup,
     dismissPendingJoin,
+    clearPasswordRecovery,
     signOut,
     refreshMemberships,
     updateMemberProfile,

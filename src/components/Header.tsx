@@ -90,7 +90,7 @@ export function Header({
   }
 
   return (
-    <header className="sticky top-0 z-20 backdrop-blur-xl bg-zinc-950/85 border-b border-zinc-800/80 px-4 py-3 flex items-center justify-between gap-2">
+    <header className="sticky top-0 z-20 backdrop-blur-xl bg-zinc-950/85 border-b border-zinc-800/80 px-4 pt-[calc(0.75rem+env(safe-area-inset-top))] pb-3 flex items-center justify-between gap-2">
       {/* Izquierda: Logo + selector de grupo */}
       <div className="relative min-w-0" ref={menuRef}>
         <button

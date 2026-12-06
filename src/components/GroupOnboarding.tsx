@@ -1,15 +1,37 @@
 import { useState, type FormEvent } from 'react'
 import {
+  AlertCircle,
   Users,
   KeyRound,
   PlusCircle,
   Loader2,
   LogOut,
+  RotateCcw,
   X,
   Coins,
   Sparkles,
 } from 'lucide-react'
 import type { Group } from '../types/database'
+
+function mapJoinError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : ''
+  const lower = raw.toLowerCase()
+  if (lower.includes('failed to fetch') || lower.includes('network')) {
+    return 'Error de conexión. Comprueba tu internet e inténtalo de nuevo.'
+  }
+  if (
+    lower.includes('invalid') ||
+    lower.includes('not found') ||
+    lower.includes('no existe') ||
+    lower.includes('inválido')
+  ) {
+    return raw || 'El código de invitación no es válido o ya no existe.'
+  }
+  return (
+    raw ||
+    'No se pudo unir al grupo con ese código. Comprueba el código e inténtalo de nuevo.'
+  )
+}
 
 type OnboardingTab = 'create' | 'join'
 
@@ -81,11 +103,7 @@ export function GroupOnboarding({
         await onJoinGroup(normalizedCode, trimmedNickname)
         onClose?.()
       } catch (err) {
-        setError(
-          err instanceof Error
-            ? err.message
-            : 'No se pudo unir al grupo con ese código.'
-        )
+        setError(mapJoinError(err))
       } finally {
         setLoading(false)
       }
@@ -278,9 +296,24 @@ export function GroupOnboarding({
           {error && (
             <div
               role="alert"
-              className="rounded-xl bg-rose-500/10 border border-rose-500/30 px-3.5 py-2.5 text-xs text-rose-300"
+              className="rounded-xl bg-rose-500/15 border-2 border-rose-500/60 px-3.5 py-3 text-xs text-rose-100 shadow-lg shadow-rose-950/40 space-y-2"
             >
-              {error}
+              <div className="flex items-start gap-2.5">
+                <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                <p className="font-semibold leading-relaxed">{error}</p>
+              </div>
+              {tab === 'join' && (
+                <div className="flex justify-end">
+                  <button
+                    type="submit"
+                    disabled={loading}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-rose-500/25 hover:bg-rose-500/35 border border-rose-400/40 px-2.5 py-1 text-[11px] font-bold text-rose-100 transition-colors"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    <span>Reintentar</span>
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
@@ -320,7 +353,7 @@ export function GroupOnboarding({
   }
 
   return (
-    <div className="min-h-dvh bg-zinc-950 text-zinc-100 flex items-center justify-center px-4 py-8">
+    <div className="min-h-dvh bg-zinc-950 text-zinc-100 flex items-center justify-center px-4 pt-[max(2rem,env(safe-area-inset-top))] pb-8">
       {card}
     </div>
   )

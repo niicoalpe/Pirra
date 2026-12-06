@@ -32,6 +32,12 @@ function mapAuthError(message: string): string {
   if (lower.includes('access_denied')) {
     return 'Acceso cancelado. Inténtalo de nuevo.'
   }
+  if (lower.includes('rate limit') || lower.includes('for security purposes')) {
+    return 'Demasiados intentos. Espera unos segundos e inténtalo de nuevo.'
+  }
+  if (lower.includes('failed to fetch') || lower.includes('network')) {
+    return 'Error de conexión. Comprueba tu internet e inténtalo de nuevo.'
+  }
   return message
 }
 
@@ -64,10 +70,11 @@ export function AuthScreen({ pendingJoinCode }: AuthScreenProps) {
   const [password, setPassword] = useState('')
   const [loading, setLoading] = useState(false)
   const [googleLoading, setGoogleLoading] = useState(false)
+  const [resetLoading, setResetLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [infoMessage, setInfoMessage] = useState<string | null>(null)
 
-  const isBusy = loading || googleLoading
+  const isBusy = loading || googleLoading || resetLoading
 
   const handleGoogleSignIn = async () => {
     setError(null)
@@ -146,6 +153,36 @@ export function AuthScreen({ pendingJoinCode }: AuthScreenProps) {
     }
   }
 
+  const handleForgotPassword = async () => {
+    setError(null)
+    setInfoMessage(null)
+
+    const trimmedEmail = email.trim()
+    if (!trimmedEmail || !trimmedEmail.includes('@')) {
+      setError('Introduce tu email arriba para poder restablecer tu contraseña.')
+      return
+    }
+
+    setResetLoading(true)
+    try {
+      const { error: resetError } = await supabase.auth.resetPasswordForEmail(
+        trimmedEmail,
+        { redirectTo: window.location.origin }
+      )
+      if (resetError) {
+        setError(mapAuthError(resetError.message))
+      } else {
+        setInfoMessage(
+          'Te hemos enviado un correo para restablecer tu contraseña'
+        )
+      }
+    } catch {
+      setError('No se pudo enviar el correo de recuperación. Inténtalo de nuevo.')
+    } finally {
+      setResetLoading(false)
+    }
+  }
+
   const toggleMode = (nextMode: AuthMode) => {
     setMode(nextMode)
     setError(null)
@@ -153,7 +190,7 @@ export function AuthScreen({ pendingJoinCode }: AuthScreenProps) {
   }
 
   return (
-    <div className="min-h-dvh bg-zinc-950 text-zinc-100 flex items-center justify-center px-4 py-8">
+    <div className="min-h-dvh bg-zinc-950 text-zinc-100 flex items-center justify-center px-4 pt-[max(2rem,env(safe-area-inset-top))] pb-8">
       <div className="w-full max-w-md space-y-6">
         {/* Branding */}
         <div className="flex flex-col items-center text-center space-y-3">
@@ -295,6 +332,20 @@ export function AuthScreen({ pendingJoinCode }: AuthScreenProps) {
                   className="w-full rounded-xl bg-zinc-950 border border-zinc-800 pl-10 pr-3.5 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-lime-400/60"
                 />
               </div>
+              {mode === 'login' && (
+                <div className="flex justify-end pt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => void handleForgotPassword()}
+                    disabled={isBusy}
+                    className="text-xs font-medium text-zinc-400 hover:text-lime-300 disabled:opacity-50 transition-colors"
+                  >
+                    {resetLoading
+                      ? 'Enviando correo...'
+                      : '¿Has olvidado tu contraseña?'}
+                  </button>
+                </div>
+              )}
             </div>
 
             {error && (

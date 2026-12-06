@@ -13,6 +13,7 @@ import { RankingTab } from './components/RankingTab'
 import { Toast } from './components/Toast'
 import { EditProfileModal } from './components/EditProfileModal'
 import { IosInstallModal } from './components/IosInstallModal'
+import { PasswordRecoveryModal } from './components/PasswordRecoveryModal'
 
 type Tab = 'apuestas' | 'crear' | 'ranking'
 
@@ -24,10 +25,12 @@ export function App() {
     memberships,
     activeMembership,
     pendingJoinCode,
+    passwordRecoveryPending,
     selectGroup,
     createGroup,
     joinGroup,
     dismissPendingJoin,
+    clearPasswordRecovery,
     signOut,
     refreshMemberships,
     updateMemberProfile,
@@ -123,16 +126,34 @@ export function App() {
 
   if (!activeMembership) {
     return (
-      <GroupOnboarding
-        initialInviteCode={pendingJoinCode}
-        defaultNickname={suggestedNickname}
-        userEmail={user.email}
-        onCreateGroup={createGroup}
-        onJoinGroup={joinGroup}
-        onSignOut={signOut}
-      />
+      <>
+        <Toast message={toast?.message ?? null} toastKey={toast?.id} />
+        <GroupOnboarding
+          initialInviteCode={pendingJoinCode}
+          defaultNickname={suggestedNickname}
+          userEmail={user.email}
+          onCreateGroup={createGroup}
+          onJoinGroup={joinGroup}
+          onSignOut={signOut}
+        />
+        {passwordRecoveryPending && (
+          <PasswordRecoveryModal
+            onSuccess={() => {
+              clearPasswordRecovery()
+              showToast('✅ Contraseña actualizada')
+            }}
+            onClose={clearPasswordRecovery}
+          />
+        )}
+      </>
     )
   }
+
+  const alreadyInPendingGroup =
+    Boolean(pendingJoinCode) &&
+    memberships.some(
+      (m) => m.group.invite_code.toUpperCase() === pendingJoinCode
+    )
 
   return (
     <div className="min-h-dvh bg-zinc-950 text-zinc-100">
@@ -267,7 +288,8 @@ export function App() {
         </nav>
       </div>
 
-      {(showGroupModal || pendingJoinCode) && (
+      {(showGroupModal ||
+        (pendingJoinCode && !groupsLoading && !alreadyInPendingGroup)) && (
         <GroupOnboarding
           isModal
           initialInviteCode={pendingJoinCode}
@@ -278,6 +300,16 @@ export function App() {
             setShowGroupModal(false)
             dismissPendingJoin()
           }}
+        />
+      )}
+
+      {passwordRecoveryPending && (
+        <PasswordRecoveryModal
+          onSuccess={() => {
+            clearPasswordRecovery()
+            showToast('✅ Contraseña actualizada')
+          }}
+          onClose={clearPasswordRecovery}
         />
       )}
 
