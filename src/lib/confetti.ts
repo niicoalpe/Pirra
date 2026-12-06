@@ -168,6 +168,12 @@ function launchConfettiCanvas(): void {
   window.requestAnimationFrame(tick)
 }
 
+export function launchConfetti(): void {
+  if (typeof window === 'undefined') return
+  navigator.vibrate?.([20, 40, 30])
+  launchConfettiCanvas()
+}
+
 export function celebrateWonBet(betId: string): boolean {
   if (typeof window === 'undefined') return false
 
@@ -179,7 +185,6 @@ export function celebrateWonBet(betId: string): boolean {
   celebrated.push(betId)
   saveCelebratedWinIds(celebrated)
 
-  navigator.vibrate?.([20, 40, 30])
-  launchConfettiCanvas()
+  launchConfetti()
   return true
 }

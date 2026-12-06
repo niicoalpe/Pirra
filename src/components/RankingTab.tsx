@@ -4,6 +4,7 @@ import {
   Check,
   Clock,
   Coins,
+  Dices,
   Handshake,
   History,
   LifeBuoy,
@@ -41,6 +42,9 @@ interface RankingTabProps {
   onUpdateStake: (stake: string) => Promise<Group>
   onClaimRescue: () => Promise<GroupMember>
   onMembershipChanged: () => Promise<void>
+  stakeChooserUserId?: string | null
+  stakeChooserNickname?: string | null
+  onOpenRoulette?: () => void
 }
 
 function formatCooldownRemaining(remainingMs: number): string {
@@ -73,6 +77,9 @@ export function RankingTab({
   onUpdateStake,
   onClaimRescue,
   onMembershipChanged,
+  stakeChooserUserId,
+  stakeChooserNickname,
+  onOpenRoulette,
 }: RankingTabProps) {
   const nowMs = useNow(1000)
 
@@ -116,6 +123,23 @@ export function RankingTab({
   const isBankrupt = effectiveCurrentMember.balance === 0
   const leader = members[0] ?? null
   const ruined = members.length >= 2 ? members[members.length - 1] : null
+
+  const chooserMember = useMemo(() => {
+    if (stakeChooserUserId) {
+      const found = members.find((m) => m.user_id === stakeChooserUserId)
+      if (found) return found
+    }
+    if (stakeChooserNickname) {
+      const byName = members.find(
+        (m) => m.nickname.toLowerCase() === stakeChooserNickname.toLowerCase()
+      )
+      if (byName) return byName
+    }
+    return null
+  }, [members, stakeChooserUserId, stakeChooserNickname])
+
+  const chooserDisplayName =
+    chooserMember?.nickname ?? stakeChooserNickname ?? null
 
   const handleStartEditStake = () => {
     setStakeDraft(group.weekly_stake)
@@ -312,9 +336,43 @@ export function RankingTab({
             )}
           </div>
         ) : (
-          <p className="mt-3 text-base font-bold text-zinc-100 leading-snug break-words">
-            {group.weekly_stake}
-          </p>
+          <>
+            <p className="mt-3 text-base font-bold text-zinc-100 leading-snug break-words">
+              {group.weekly_stake}
+            </p>
+
+            {chooserDisplayName && (
+              <div className="mt-2.5 inline-flex items-center gap-1.5 rounded-full bg-zinc-950/85 border border-lime-400/30 px-2.5 py-1 text-[11px] font-bold text-lime-300">
+                {chooserMember && (
+                  <MemberAvatar
+                    nickname={chooserMember.nickname}
+                    avatarUrl={chooserMember.avatar_url}
+                    avatarEmoji={chooserMember.avatar_emoji}
+                    size="xs"
+                  />
+                )}
+                <span className="truncate max-w-[220px]">
+                  Decide el castigo: @{chooserDisplayName}
+                </span>
+              </div>
+            )}
+
+            {onOpenRoulette && (
+              <div className="mt-3.5 pt-3 border-t border-zinc-800/80 flex items-center justify-between gap-2">
+                <p className="text-[11px] text-zinc-400">
+                  ¿Sortear quién pone el castigo?
+                </p>
+                <button
+                  type="button"
+                  onClick={onOpenRoulette}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-lime-400 hover:bg-lime-300 active:scale-[0.99] text-zinc-950 font-black text-xs px-3 py-2 transition-all shrink-0"
+                >
+                  <Dices className="w-3.5 h-3.5 stroke-[2.5]" />
+                  <span>Ruleta del castigo</span>
+                </button>
+              </div>
+            )}
+          </>
         )}
       </div>
 

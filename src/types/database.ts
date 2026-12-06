@@ -28,6 +28,8 @@ export type Database = {
           created_by: string
           current_week_start: string
           weekly_stake: string
+          stake_chooser_user_id?: string | null
+          stake_chooser_nickname?: string | null
           created_at: string
         }
         Insert: {
@@ -37,6 +39,8 @@ export type Database = {
           created_by: string
           current_week_start?: string
           weekly_stake?: string
+          stake_chooser_user_id?: string | null
+          stake_chooser_nickname?: string | null
           created_at?: string
         }
         Update: {
@@ -46,6 +50,8 @@ export type Database = {
           created_by?: string
           current_week_start?: string
           weekly_stake?: string
+          stake_chooser_user_id?: string | null
+          stake_chooser_nickname?: string | null
           created_at?: string
         }
         Relationships: []
@@ -356,6 +362,13 @@ export type Database = {
         Args: {
           p_group_id: string
           p_stake: string
+        }
+        Returns: Database['public']['Tables']['groups']['Row']
+      }
+      set_group_stake_chooser: {
+        Args: {
+          p_group_id: string
+          p_chooser_user_id: string
         }
         Returns: Database['public']['Tables']['groups']['Row']
       }

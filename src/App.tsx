@@ -15,6 +15,7 @@ import { EditProfileModal } from './components/EditProfileModal'
 import { HowItWorksModal } from './components/HowItWorksModal'
 import { IosInstallModal } from './components/IosInstallModal'
 import { PasswordRecoveryModal } from './components/PasswordRecoveryModal'
+import { PunishmentRouletteModal } from './components/PunishmentRouletteModal'
 
 type Tab = 'apuestas' | 'crear' | 'ranking'
 
@@ -44,6 +45,7 @@ export function App() {
   const [showGroupModal, setShowGroupModal] = useState(false)
   const [showEditProfileModal, setShowEditProfileModal] = useState(false)
   const [showHowItWorksModal, setShowHowItWorksModal] = useState(false)
+  const [showRouletteModal, setShowRouletteModal] = useState(false)
   const [toast, setToast] = useState<{ id: number; message: string } | null>(
     null
   )
@@ -81,10 +83,15 @@ export function App() {
     loading: rankingLoading,
     refreshing: rankingRefreshing,
     error: rankingError,
+    localChooser,
     refetch: refetchRanking,
     updateGroupStake,
+    setGroupStakeChooser,
     claimDailyRescue,
-  } = useGroupRanking(activeMembership?.group.id ?? null)
+  } = useGroupRanking(
+    activeMembership?.group.id ?? null,
+    activeMembership?.group.current_week_start ?? null
+  )
 
   const handleBalanceChanged = useCallback(async () => {
     await Promise.all([refreshMemberships(), refetchRanking()])
@@ -157,8 +164,23 @@ export function App() {
       (m) => m.group.invite_code.toUpperCase() === pendingJoinCode
     )
 
+  const effectiveChooserUserId =
+    activeMembership.group.stake_chooser_user_id ?? localChooser?.userId ?? null
+  const effectiveChooserNickname =
+    activeMembership.group.stake_chooser_nickname ??
+    localChooser?.nickname ??
+    null
+
+  const handleOpenRoulette = () => {
+    setShowRouletteModal(true)
+    if (rankingMembers.length === 0 && !rankingLoading) {
+      void refetchRanking()
+    }
+  }
+
   return (
     <div className="min-h-dvh bg-zinc-950 text-zinc-100">
+      <div aria-hidden="true" className="pirra-ios-top-shield" />
       <Toast message={toast?.message ?? null} toastKey={toast?.id} />
       <div className="max-w-md mx-auto min-h-dvh flex flex-col relative border-x border-zinc-900/80 bg-zinc-950">
         {/* Cabecera */}
@@ -168,6 +190,7 @@ export function App() {
           onSelectGroup={selectGroup}
           onOpenGroupModal={() => setShowGroupModal(true)}
           onOpenEditProfile={() => setShowEditProfileModal(true)}
+          onOpenRoulette={handleOpenRoulette}
           onOpenHowItWorks={() => setShowHowItWorksModal(true)}
           canInstallApp={canInstall}
           onInstallApp={() => {
@@ -227,6 +250,9 @@ export function App() {
               onUpdateStake={updateGroupStake}
               onClaimRescue={claimDailyRescue}
               onMembershipChanged={refreshMemberships}
+              stakeChooserUserId={effectiveChooserUserId}
+              stakeChooserNickname={effectiveChooserNickname}
+              onOpenRoulette={handleOpenRoulette}
             />
           )}
         </main>
@@ -337,6 +363,26 @@ export function App() {
 
       {showHowItWorksModal && (
         <HowItWorksModal onClose={() => setShowHowItWorksModal(false)} />
+      )}
+
+      {showRouletteModal && (
+        <PunishmentRouletteModal
+          group={activeMembership.group}
+          currentMember={activeMembership.member}
+          members={rankingMembers}
+          initialChooserUserId={effectiveChooserUserId}
+          initialChooserNickname={effectiveChooserNickname}
+          onSelectChooser={async (chosen) => {
+            await setGroupStakeChooser(chosen)
+            await refreshMemberships()
+          }}
+          onSaveStake={async (nextStake) => {
+            await updateGroupStake(nextStake)
+            await refreshMemberships()
+            showToast('🎯 ¡Nuevo pacto semanal activado!')
+          }}
+          onClose={() => setShowRouletteModal(false)}
+        />
       )}
 
       {showIosModal && <IosInstallModal onClose={closeIosModal} />}
