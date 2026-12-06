@@ -368,18 +368,11 @@ export type Database = {
         }
         Returns: Database['public']['Tables']['groups']['Row']
       }
-      set_group_stake_chooser: {
-        Args: {
-          p_group_id: string
-          p_chooser_user_id: string
-        }
-        Returns: Database['public']['Tables']['groups']['Row']
-      }
       spin_group_stake_chooser: {
         Args: {
           p_group_id: string
-          p_candidate_user_id: string
-          p_candidate_nickname: string
+          p_candidate_user_id?: string | null
+          p_candidate_nickname?: string | null
         }
         Returns: {
           chooser_user_id: string

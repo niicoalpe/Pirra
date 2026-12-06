@@ -247,46 +247,6 @@ export function useGroupRanking(
       )
 
       if (rpcError) {
-        // Fallback seguro solo si la migración 011 aún no estuviera aplicada en remoto
-        if (rpcError.code === 'PGRST202') {
-          const existingLocal = resolveChooserFromMap(
-            readStoredChooserMap(),
-            groupId,
-            currentWeekStart
-          )
-          if (existingLocal) {
-            return {
-              chooser_user_id: existingLocal.userId,
-              chooser_nickname: existingLocal.nickname,
-              already_chosen: true,
-            }
-          }
-
-          await supabase
-            .rpc('set_group_stake_chooser', {
-              p_group_id: groupId,
-              p_chooser_user_id: candidateMember.user_id,
-            })
-            .then(() => undefined, () => undefined)
-
-          const fallbackEntry: StoredStakeChooser = {
-            userId: candidateMember.user_id,
-            nickname: candidateMember.nickname,
-            weekStart: currentWeekStart ?? '',
-          }
-          setChooserMap((prev) => {
-            const next = { ...prev, [groupId]: fallbackEntry }
-            writeStoredChooserMap(next)
-            return next
-          })
-
-          return {
-            chooser_user_id: candidateMember.user_id,
-            chooser_nickname: candidateMember.nickname,
-            already_chosen: false,
-          }
-        }
-
         throw new Error(rpcError.message)
       }
 

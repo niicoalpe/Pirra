@@ -16,6 +16,31 @@ interface PushPayload {
   url?: string
 }
 
+function sanitizeRelativePushUrl(rawUrl: unknown): string {
+  if (typeof rawUrl !== 'string') return '/'
+  const trimmed = rawUrl.trim()
+  if (
+    !trimmed ||
+    trimmed.length > 200 ||
+    !trimmed.startsWith('/') ||
+    trimmed.startsWith('//') ||
+    /[\s"'<>\\]/.test(trimmed)
+  ) {
+    return '/'
+  }
+  return trimmed
+}
+
+function resolveSameOriginTargetUrl(rawUrl: unknown, origin: string): string {
+  const safePath = sanitizeRelativePushUrl(rawUrl)
+  try {
+    const parsed = new URL(safePath, origin)
+    return parsed.origin === origin ? parsed.href : `${origin}/`
+  } catch {
+    return `${origin}/`
+  }
+}
+
 self.addEventListener('push', (event: PushEvent) => {
   let payload: PushPayload = {}
 
@@ -30,7 +55,7 @@ self.addEventListener('push', (event: PushEvent) => {
   const title = payload.title?.trim() || 'Pirra'
   const body =
     payload.body?.trim() || 'Tienes novedades en tu grupo de apuestas'
-  const targetUrl = payload.url?.trim() || '/'
+  const targetUrl = sanitizeRelativePushUrl(payload.url)
 
   const options: NotificationOptions = {
     body,
@@ -45,13 +70,10 @@ self.addEventListener('push', (event: PushEvent) => {
 self.addEventListener('notificationclick', (event: NotificationEvent) => {
   event.notification.close()
 
-  const rawUrl =
-    typeof event.notification.data?.url === 'string' &&
-    event.notification.data.url.trim().length > 0
-      ? event.notification.data.url.trim()
-      : '/'
-
-  const targetUrl = new URL(rawUrl, self.location.origin).href
+  const targetUrl = resolveSameOriginTargetUrl(
+    event.notification.data?.url,
+    self.location.origin
+  )
 
   event.waitUntil(
     (async () => {

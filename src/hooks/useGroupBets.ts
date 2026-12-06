@@ -375,10 +375,12 @@ export function useGroupBets(
       let proofUrl: string | null = null
 
       if (proofFile) {
+        if (!groupId) {
+          throw new Error('No hay ningún grupo activo seleccionado')
+        }
         const compressed = await compressProofImage(proofFile, 1080, 0.82)
-        const folder = groupId ?? 'group'
         const suffix = Math.random().toString(36).slice(2, 8)
-        uploadedPath = `${folder}/${betId}/${Date.now()}-${suffix}.${compressed.extension}`
+        uploadedPath = `${groupId}/${betId}/${Date.now()}-${suffix}.${compressed.extension}`
 
         const { error: uploadError } = await supabase.storage
           .from('bet-proofs')

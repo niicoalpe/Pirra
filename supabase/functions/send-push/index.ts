@@ -38,6 +38,28 @@ interface PushSubscriptionRow {
   auth: string
 }
 
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const HTTPS_ENDPOINT_REGEX = /^https:\/\/[^\s"'<>]{8,2000}$/i
+const MAX_TITLE_LENGTH = 80
+const MAX_BODY_LENGTH = 240
+const MAX_URL_LENGTH = 200
+
+function sanitizeInternalPath(rawUrl: unknown): string {
+  if (typeof rawUrl !== 'string') return '/'
+  const trimmed = rawUrl.trim()
+  if (
+    !trimmed ||
+    trimmed.length > MAX_URL_LENGTH ||
+    !trimmed.startsWith('/') ||
+    trimmed.startsWith('//') ||
+    /[\s"'<>\\]/.test(trimmed)
+  ) {
+    return '/'
+  }
+  return trimmed
+}
+
 function cleanEnvValue(value: string | undefined): string {
   if (!value) return ''
   return value.trim().replace(/^["']|["']$/g, '')
@@ -149,18 +171,25 @@ Deno.serve(async (req: Request): Promise<Response> => {
   // Se ignora cualquier exclude_user_id enviado por el cliente; siempre se usa user.id verificado
   const groupId =
     typeof rawBody.group_id === 'string' ? rawBody.group_id.trim() : ''
-  const title = typeof rawBody.title === 'string' ? rawBody.title.trim() : ''
-  const body = typeof rawBody.body === 'string' ? rawBody.body.trim() : ''
-  const url =
-    typeof rawBody.url === 'string' && rawBody.url.trim().length > 0
-      ? rawBody.url.trim()
-      : '/'
+  const title =
+    typeof rawBody.title === 'string'
+      ? rawBody.title.trim().slice(0, MAX_TITLE_LENGTH)
+      : ''
+  const body =
+    typeof rawBody.body === 'string'
+      ? rawBody.body.trim().slice(0, MAX_BODY_LENGTH)
+      : ''
+  const url = sanitizeInternalPath(rawBody.url)
 
   if (!groupId || !title || !body) {
     return jsonResponse(
       { error: 'Los campos group_id, title y body son obligatorios.' },
       400
     )
+  }
+
+  if (!UUID_REGEX.test(groupId)) {
+    return jsonResponse({ error: 'El identificador de grupo no es válido.' }, 400)
   }
 
   // 2. Comprobar que el usuario autenticado pertenece realmente a group_id
@@ -232,7 +261,9 @@ Deno.serve(async (req: Request): Promise<Response> => {
     return jsonResponse({ error: subscriptionsError.message }, 500)
   }
 
-  const subscriptions = (subscriptionRows ?? []) as PushSubscriptionRow[]
+  const subscriptions = ((subscriptionRows ?? []) as PushSubscriptionRow[]).filter(
+    (sub) => HTTPS_ENDPOINT_REGEX.test(sub.endpoint)
+  )
   if (subscriptions.length === 0) {
     return jsonResponse({ sent: 0, failed: 0, removed: 0 })
   }

@@ -8,12 +8,22 @@ interface ProofImageModalProps {
   onClose: () => void
 }
 
+function getSafeHttpsImageUrl(rawUrl: string): string | null {
+  try {
+    const parsed = new URL(rawUrl.trim())
+    return parsed.protocol === 'https:' ? parsed.href : null
+  } catch {
+    return null
+  }
+}
+
 export function ProofImageModal({
   title,
   winnerLabel,
   imageUrl,
   onClose,
 }: ProofImageModalProps) {
+  const safeImageUrl = getSafeHttpsImageUrl(imageUrl)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose()
@@ -54,23 +64,33 @@ export function ProofImageModal({
         </div>
 
         <div className="bg-zinc-950 flex items-center justify-center max-h-[68vh] overflow-hidden">
-          <img
-            src={imageUrl}
-            alt={`Prueba de: ${title}`}
-            className="w-full h-full max-h-[68vh] object-contain"
-          />
+          {safeImageUrl ? (
+            <img
+              src={safeImageUrl}
+              alt={`Prueba de: ${title}`}
+              className="w-full h-full max-h-[68vh] object-contain"
+            />
+          ) : (
+            <p className="px-4 py-10 text-xs text-zinc-400 text-center">
+              La URL de la imagen de prueba no es válida.
+            </p>
+          )}
         </div>
 
         <div className="px-4 py-3 flex items-center justify-between gap-2 border-t border-zinc-800">
-          <a
-            href={imageUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-1.5 text-xs font-semibold text-zinc-400 hover:text-lime-400 transition-colors"
-          >
-            <ExternalLink className="w-3.5 h-3.5" />
-            <span>Abrir imagen original</span>
-          </a>
+          {safeImageUrl ? (
+            <a
+              href={safeImageUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-zinc-400 hover:text-lime-400 transition-colors"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              <span>Abrir imagen original</span>
+            </a>
+          ) : (
+            <span />
+          )}
 
           <button
             type="button"

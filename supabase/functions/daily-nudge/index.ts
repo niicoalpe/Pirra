@@ -40,6 +40,8 @@ const DAILY_NUDGE_COPYS: readonly string[] = [
   '🎯 ¿Hoy vienes de vidente o sigues en el fondo de la tabla? ¡Empirra!',
 ]
 
+const HTTPS_ENDPOINT_REGEX = /^https:\/\/[^\s"'<>]{8,2000}$/i
+
 function cleanEnvValue(value: string | undefined): string {
   if (!value) return ''
   return value.trim().replace(/^["']|["']$/g, '')
@@ -173,7 +175,9 @@ Deno.serve(async (req: Request): Promise<Response> => {
     return jsonResponse({ error: subscriptionsError.message }, 500)
   }
 
-  const subscriptions = (subscriptionRows ?? []) as PushSubscriptionRow[]
+  const subscriptions = ((subscriptionRows ?? []) as PushSubscriptionRow[]).filter(
+    (sub) => HTTPS_ENDPOINT_REGEX.test(sub.endpoint)
+  )
   if (subscriptions.length === 0) {
     return jsonResponse({ sent: 0, failed: 0, removed: 0 })
   }

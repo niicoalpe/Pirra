@@ -12,7 +12,12 @@ dist
 dist-ssr
 *.local
 .env
-.env.*.local
+.env.*
+!.env.example
+
+# Supabase CLI & packed bundles
+supabase/.temp
+repomix-output*
 
 # Editor directories and files
 .vscode/*
