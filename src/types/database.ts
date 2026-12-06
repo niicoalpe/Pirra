@@ -372,6 +372,18 @@ export type Database = {
         }
         Returns: Database['public']['Tables']['groups']['Row']
       }
+      spin_group_stake_chooser: {
+        Args: {
+          p_group_id: string
+          p_candidate_user_id: string
+          p_candidate_nickname: string
+        }
+        Returns: {
+          chooser_user_id: string
+          chooser_nickname: string
+          already_chosen: boolean
+        }
+      }
       update_member_profile: {
         Args: {
           p_group_id: string

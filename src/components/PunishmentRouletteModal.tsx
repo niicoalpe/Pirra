@@ -4,12 +4,14 @@ import {
   Check,
   Dices,
   Loader2,
+  Lock,
   RotateCcw,
   Sparkles,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react'
+import type { SpinStakeChooserResult } from '../hooks/useGroupRanking'
 import { launchConfetti } from '../lib/confetti'
 import type { Group, GroupMember } from '../types/database'
 import { MemberAvatar } from './MemberAvatar'
@@ -104,13 +106,27 @@ function truncateSliceLabel(nickname: string, maxChars: number): string {
   return `${clean.slice(0, Math.max(2, maxChars - 1))}…`
 }
 
+function buildWheelSlices(list: GroupMember[]): GroupMember[] {
+  if (list.length === 1) {
+    const m = list[0]
+    return [m, m, m, m]
+  }
+  if (list.length === 2) {
+    const [a, b] = list
+    return [a, b, a, b]
+  }
+  return list
+}
+
 interface PunishmentRouletteModalProps {
   group: Group
   currentMember: GroupMember
   members: GroupMember[]
+  membersLoading?: boolean
   initialChooserUserId?: string | null
   initialChooserNickname?: string | null
-  onSelectChooser: (member: GroupMember) => Promise<void>
+  onSpinChooser: (candidate: GroupMember) => Promise<SpinStakeChooserResult>
+  onSpinComplete?: () => Promise<void> | void
   onSaveStake: (stake: string) => Promise<void>
   onClose: () => void
 }
@@ -119,53 +135,14 @@ export function PunishmentRouletteModal({
   group,
   currentMember,
   members,
+  membersLoading = false,
   initialChooserUserId,
   initialChooserNickname,
-  onSelectChooser,
+  onSpinChooser,
+  onSpinComplete,
   onSaveStake,
   onClose,
 }: PunishmentRouletteModalProps) {
-  const effectiveMembers = useMemo(
-    () => (members.length > 0 ? members : [currentMember]),
-    [members, currentMember]
-  )
-
-  // Con 1 o 2 miembros repetimos segmentos de forma equitativa para que
-  // la ruleta tenga siempre >= 3 gajos, ticks frecuentes y probabilidades idénticas.
-  const wheelSlices = useMemo(() => {
-    if (effectiveMembers.length === 1) {
-      const m = effectiveMembers[0]
-      return [m, m, m, m]
-    }
-    if (effectiveMembers.length === 2) {
-      const [a, b] = effectiveMembers
-      return [a, b, a, b]
-    }
-    return effectiveMembers
-  }, [effectiveMembers])
-
-  const sliceColors = useMemo(
-    () => buildPaletteForCount(wheelSlices.length),
-    [wheelSlices.length]
-  )
-
-  const resolvedInitialChooser = useMemo(() => {
-    if (initialChooserUserId) {
-      const found = effectiveMembers.find(
-        (m) => m.user_id === initialChooserUserId
-      )
-      if (found) return found
-    }
-    if (initialChooserNickname) {
-      const byName = effectiveMembers.find(
-        (m) =>
-          m.nickname.toLowerCase() === initialChooserNickname.toLowerCase()
-      )
-      if (byName) return byName
-    }
-    return null
-  }, [effectiveMembers, initialChooserUserId, initialChooserNickname])
-
   const [spinning, setSpinning] = useState(false)
   const [wheelRotation, setWheelRotation] = useState(0)
   const [liveSliceIndex, setLiveSliceIndex] = useState(0)
@@ -173,18 +150,41 @@ export function PunishmentRouletteModal({
   const [rimParity, setRimParity] = useState(false)
   const [soundEnabled, setSoundEnabled] = useState(true)
 
-  const [chosenMember, setChosenMember] = useState<GroupMember | null>(
-    resolvedInitialChooser
+  const [spinResult, setSpinResult] = useState<SpinStakeChooserResult | null>(
+    null
   )
-  const [fallbackChooserName, setFallbackChooserName] = useState<string | null>(
-    resolvedInitialChooser ? null : (initialChooserNickname ?? null)
-  )
+  const [injectedChooserMember, setInjectedChooserMember] =
+    useState<GroupMember | null>(null)
   const [hasSpunInSession, setHasSpunInSession] = useState(false)
 
   const [stakeDraft, setStakeDraft] = useState(group.weekly_stake)
   const [savingStake, setSavingStake] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
+  const effectiveMembers = useMemo(() => {
+    const base = members.length > 0 ? members : [currentMember]
+    if (
+      injectedChooserMember &&
+      !base.some((m) => m.user_id === injectedChooserMember.user_id)
+    ) {
+      return [...base, injectedChooserMember]
+    }
+    return base
+  }, [members, currentMember, injectedChooserMember])
+
+  // Con 1 o 2 miembros repetimos segmentos de forma equitativa para que
+  // la ruleta tenga siempre >= 3 gajos, ticks frecuentes y probabilidades idénticas.
+  const wheelSlices = useMemo(
+    () => buildWheelSlices(effectiveMembers),
+    [effectiveMembers]
+  )
+
+  const sliceColors = useMemo(
+    () => buildPaletteForCount(wheelSlices.length),
+    [wheelSlices.length]
+  )
+
+  const isMountedRef = useRef(true)
   const rafRef = useRef<number | null>(null)
   const pointerTimerRef = useRef<number | null>(null)
   const audioCtxRef = useRef<AudioContext | null>(null)
@@ -206,7 +206,9 @@ export function PunishmentRouletteModal({
   }, [onClose, spinning, savingStake])
 
   useEffect(() => {
+    isMountedRef.current = true
     return () => {
+      isMountedRef.current = false
       if (rafRef.current !== null) {
         window.cancelAnimationFrame(rafRef.current)
       }
@@ -300,23 +302,98 @@ export function PunishmentRouletteModal({
     }, 85)
   }
 
-  const handleSpin = () => {
-    if (spinning || savingStake) return
+  const handleSpin = async () => {
+    if (spinning || savingStake || membersLoading) return
     setError(null)
 
-    const sliceCount = wheelSlices.length
-    const sliceAngle = 360 / sliceCount
+    // Pre-activamos contexto de audio dentro del gesto del usuario (clave en iOS)
+    getOrCreateAudioContext()
+    navigator.vibrate?.(18)
+    setSpinning(true)
 
-    // Elegimos el segmento ganador de forma uniforme
-    const winnerSliceIndex = Math.min(
-      sliceCount - 1,
-      Math.floor(getUniformRandomFloat() * sliceCount)
+    // Elegimos un miembro aleatorio como candidato y consultamos el ganador oficial de la semana
+    const candidateIndex = Math.min(
+      effectiveMembers.length - 1,
+      Math.floor(getUniformRandomFloat() * effectiveMembers.length)
+    )
+    const candidate = effectiveMembers[candidateIndex]
+
+    let officialResult: SpinStakeChooserResult
+    try {
+      officialResult = await onSpinChooser(candidate)
+    } catch (err) {
+      if (!isMountedRef.current) return
+      setSpinning(false)
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'No se pudo obtener el sorteo oficial del grupo'
+      )
+      return
+    }
+
+    if (!isMountedRef.current) return
+
+    let nextEffectiveMembers = effectiveMembers
+    const isWinnerInList = effectiveMembers.some(
+      (m) =>
+        m.user_id === officialResult.chooser_user_id ||
+        (officialResult.chooser_nickname &&
+          m.nickname.toLowerCase() ===
+            officialResult.chooser_nickname.toLowerCase())
     )
 
-    // Apuntamos dentro del 64% central del segmento para evitar bordes ambiguos
+    if (
+      !isWinnerInList &&
+      officialResult.chooser_user_id &&
+      officialResult.chooser_nickname
+    ) {
+      const injected: GroupMember = {
+        id: officialResult.chooser_user_id,
+        group_id: group.id,
+        user_id: officialResult.chooser_user_id,
+        nickname: officialResult.chooser_nickname,
+        avatar_emoji: null,
+        avatar_url: null,
+        balance: 1000,
+        last_rescue_at: null,
+      }
+      setInjectedChooserMember(injected)
+      nextEffectiveMembers = [...effectiveMembers, injected]
+    }
+
+    const activeSlices = buildWheelSlices(nextEffectiveMembers)
+    const activeSliceCount = activeSlices.length
+    const activeSliceAngle = 360 / activeSliceCount
+
+    // Buscamos todos los segmentos que correspondan al ganador oficial de la semana
+    let matchingIndices = activeSlices
+      .map((m, idx) =>
+        m.user_id === officialResult.chooser_user_id ? idx : -1
+      )
+      .filter((idx) => idx !== -1)
+
+    if (matchingIndices.length === 0 && officialResult.chooser_nickname) {
+      const targetLower = officialResult.chooser_nickname.toLowerCase()
+      matchingIndices = activeSlices
+        .map((m, idx) => (m.nickname.toLowerCase() === targetLower ? idx : -1))
+        .filter((idx) => idx !== -1)
+    }
+
+    const winnerSliceIndex =
+      matchingIndices.length > 0
+        ? matchingIndices[
+            Math.min(
+              matchingIndices.length - 1,
+              Math.floor(getUniformRandomFloat() * matchingIndices.length)
+            )
+          ]
+        : 0
+
+    // Apuntamos dentro del 64% central del segmento oficial para caer siempre exacto
     const offsetWithinSlice = 0.18 + getUniformRandomFloat() * 0.64
     const targetWheelAngle =
-      (winnerSliceIndex + offsetWithinSlice) * sliceAngle
+      (winnerSliceIndex + offsetWithinSlice) * activeSliceAngle
     const desiredMod = (((360 - targetWheelAngle) % 360) + 360) % 360
 
     const startRotation = rotationRef.current
@@ -333,15 +410,11 @@ export function PunishmentRouletteModal({
     const finalRotation = startRotation + extraTurns * 360 + forwardDelta
     const durationMs = prefersReducedMotion ? 1100 : 4400
 
-    // Pre-activamos contexto de audio dentro del gesto del usuario (clave en iOS)
-    getOrCreateAudioContext()
-    navigator.vibrate?.(18)
-
-    setSpinning(true)
     const startTime = performance.now()
-    let lastPegSlot = Math.floor(startRotation / sliceAngle)
+    let lastPegSlot = Math.floor(startRotation / activeSliceAngle)
 
     const animate = (now: number) => {
+      if (!isMountedRef.current) return
       const elapsed = now - startTime
       const progress = Math.min(1, elapsed / durationMs)
       // Desaceleración progresiva suave (quartic ease-out)
@@ -354,12 +427,12 @@ export function PunishmentRouletteModal({
       const pointerWheelAngle =
         (((360 - (nextAngle % 360)) % 360) + 360) % 360
       const currentIdx = Math.min(
-        sliceCount - 1,
-        Math.floor(pointerWheelAngle / sliceAngle)
+        activeSliceCount - 1,
+        Math.floor(pointerWheelAngle / activeSliceAngle)
       )
       setLiveSliceIndex(currentIdx)
 
-      const currentPegSlot = Math.floor(nextAngle / sliceAngle)
+      const currentPegSlot = Math.floor(nextAngle / activeSliceAngle)
       if (currentPegSlot !== lastPegSlot) {
         lastPegSlot = currentPegSlot
         if (!prefersReducedMotion) {
@@ -378,16 +451,13 @@ export function PunishmentRouletteModal({
         setWheelRotation(finalRotation)
         setLiveSliceIndex(winnerSliceIndex)
         setPointerDeflected(false)
+        setSpinResult(officialResult)
         setSpinning(false)
         setHasSpunInSession(true)
 
-        const winner = wheelSlices[winnerSliceIndex]
-        setChosenMember(winner)
-        setFallbackChooserName(null)
-
         playWinFanfare()
         launchConfetti()
-        void onSelectChooser(winner)
+        void onSpinComplete?.()
       }
     }
 
@@ -439,10 +509,41 @@ export function PunishmentRouletteModal({
   const labelFontSize = sliceCount >= 9 ? 9.5 : sliceCount >= 6 ? 11 : 12.5
 
   const liveMember = wheelSlices[liveSliceIndex] ?? wheelSlices[0]
+
+  const chooserUserId =
+    spinResult?.chooser_user_id ?? initialChooserUserId ?? null
+
+  const chooserMember = useMemo(() => {
+    if (chooserUserId) {
+      const found = effectiveMembers.find((m) => m.user_id === chooserUserId)
+      if (found) return found
+    }
+    const fallbackName = spinResult?.chooser_nickname ?? initialChooserNickname
+    if (fallbackName) {
+      const byName = effectiveMembers.find(
+        (m) => m.nickname.toLowerCase() === fallbackName.toLowerCase()
+      )
+      if (byName) return byName
+    }
+    return null
+  }, [
+    effectiveMembers,
+    chooserUserId,
+    spinResult?.chooser_nickname,
+    initialChooserNickname,
+  ])
+
   const activeChooserName =
-    chosenMember?.nickname ?? fallbackChooserName ?? null
-  const isCurrentUserChosen =
-    Boolean(chosenMember && chosenMember.user_id === currentMember.user_id)
+    chooserMember?.nickname ??
+    spinResult?.chooser_nickname ??
+    initialChooserNickname ??
+    null
+  const isCurrentUserChosen = Boolean(
+    (chooserUserId && chooserUserId === currentMember.user_id) ||
+      (!chooserUserId &&
+        chooserMember &&
+        chooserMember.user_id === currentMember.user_id)
+  )
 
   return (
     <div
@@ -718,15 +819,20 @@ export function PunishmentRouletteModal({
             {/* Botón principal de giro */}
             <button
               type="button"
-              onClick={handleSpin}
-              disabled={spinning || savingStake}
+              onClick={() => void handleSpin()}
+              disabled={spinning || savingStake || membersLoading}
               className={`mt-4 w-full rounded-2xl py-3 px-4 font-black text-sm flex items-center justify-center gap-2 transition-all active:scale-[0.99] disabled:opacity-60 ${
                 activeChooserName
                   ? 'bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-zinc-100'
                   : 'bg-lime-400 hover:bg-lime-300 text-zinc-950 shadow-[0_4px_20px_rgba(163,230,53,0.3)]'
               }`}
             >
-              {spinning ? (
+              {membersLoading ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>Cargando miembros...</span>
+                </>
+              ) : spinning ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin" />
                   <span>Girando la ruleta...</span>
@@ -734,7 +840,11 @@ export function PunishmentRouletteModal({
               ) : activeChooserName ? (
                 <>
                   <RotateCcw className="w-4 h-4 text-lime-400" />
-                  <span>Volver a girar ruleta</span>
+                  <span>
+                    {hasSpunInSession
+                      ? 'Volver a girar ruleta'
+                      : '¡Girar ruleta!'}
+                  </span>
                 </>
               ) : (
                 <>
@@ -744,6 +854,13 @@ export function PunishmentRouletteModal({
               )}
             </button>
           </div>
+
+          {error && (!activeChooserName || !isCurrentUserChosen) && (
+            <div className="rounded-xl bg-rose-500/10 border border-rose-500/30 px-3.5 py-2.5 flex items-center gap-2 text-xs text-rose-300">
+              <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+              <span>{error}</span>
+            </div>
+          )}
 
           {/* Anuncio claro del elegido */}
           {activeChooserName && !spinning && (
@@ -755,14 +872,14 @@ export function PunishmentRouletteModal({
               <div className="flex items-center gap-3">
                 <MemberAvatar
                   nickname={activeChooserName}
-                  avatarUrl={chosenMember?.avatar_url}
-                  avatarEmoji={chosenMember?.avatar_emoji}
+                  avatarUrl={chooserMember?.avatar_url}
+                  avatarEmoji={chooserMember?.avatar_emoji}
                   size="lg"
                 />
                 <div className="min-w-0 flex-1">
                   <span className="inline-flex items-center gap-1 rounded-full bg-lime-400/20 border border-lime-400/40 px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-lime-300">
                     <Sparkles className="w-3 h-3" />
-                    <span>Sorteo decidido</span>
+                    <span>Sorteo oficial de la semana</span>
                   </span>
                   <p className="text-sm sm:text-base font-black text-zinc-50 leading-snug mt-1">
                     ¡Le ha tocado decidir el castigo a {activeChooserName}!
@@ -773,116 +890,163 @@ export function PunishmentRouletteModal({
               <p className="text-xs text-zinc-300 leading-relaxed">
                 {isCurrentUserChosen
                   ? '🔥 ¡Te toca mandar a ti! Elige una idea rápida o escribe el castigo para el último de esta semana.'
-                  : `👑 Manda @${activeChooserName}. Podéis anotar aquí el castigo que elija y guardarlo directamente como el pacto activo del grupo.`}
+                  : `Solo ${activeChooserName} puede elegir el castigo de esta semana`}
               </p>
             </div>
           )}
 
-          {/* Selector y guardado directo del pacto / castigo de fin de semana */}
-          <form
-            onSubmit={(e) => void handleSubmitStake(e)}
-            className="rounded-2xl bg-zinc-950/90 border border-zinc-800 p-4 space-y-3.5"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <div>
-                <label
-                  htmlFor="roulette-stake-input"
-                  className="text-xs font-extrabold uppercase tracking-wider text-lime-400"
+          {/* Edición exclusiva para el elegido o mensaje claro de bloqueo */}
+          {!spinning &&
+            (activeChooserName ? (
+              isCurrentUserChosen ? (
+                <form
+                  onSubmit={(e) => void handleSubmitStake(e)}
+                  className="rounded-2xl bg-zinc-950/90 border border-zinc-800 p-4 space-y-3.5"
                 >
-                  {activeChooserName
-                    ? `Castigo elegido por @${activeChooserName}`
-                    : 'Castigo / Pacto de final de semana'}
-                </label>
-                <p className="text-[11px] text-zinc-500 mt-0.5">
-                  Lo tendrá que cumplir quien acabe último el domingo a las
-                  23:59
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={handlePickRandomIdea}
-                disabled={spinning || savingStake}
-                className="inline-flex items-center gap-1 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 px-2.5 py-1.5 text-[11px] font-bold text-amber-300 transition-colors shrink-0 disabled:opacity-50"
-              >
-                <Sparkles className="w-3 h-3" />
-                <span>Idea al azar</span>
-              </button>
-            </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <label
+                        htmlFor="roulette-stake-input"
+                        className="text-xs font-extrabold uppercase tracking-wider text-lime-400"
+                      >
+                        {`Castigo elegido por @${activeChooserName}`}
+                      </label>
+                      <p className="text-[11px] text-zinc-500 mt-0.5">
+                        Lo tendrá que cumplir quien acabe último el domingo a
+                        las 23:59
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handlePickRandomIdea}
+                      disabled={spinning || savingStake}
+                      className="inline-flex items-center gap-1 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 px-2.5 py-1.5 text-[11px] font-bold text-amber-300 transition-colors shrink-0 disabled:opacity-50"
+                    >
+                      <Sparkles className="w-3 h-3" />
+                      <span>Idea al azar</span>
+                    </button>
+                  </div>
 
-            {/* Chips de castigos rápidos */}
-            <div className="flex flex-wrap gap-1.5">
-              {PUNISHMENT_PRESETS.map((preset) => {
-                const selected = stakeDraft.trim() === preset
-                return (
+                  {/* Chips de castigos rápidos */}
+                  <div className="flex flex-wrap gap-1.5">
+                    {PUNISHMENT_PRESETS.map((preset) => {
+                      const selected = stakeDraft.trim() === preset
+                      return (
+                        <button
+                          key={preset}
+                          type="button"
+                          disabled={spinning || savingStake}
+                          onClick={() => {
+                            setStakeDraft(preset)
+                            if (error) setError(null)
+                          }}
+                          className={`rounded-xl border px-2.5 py-1.5 text-left text-[11px] font-semibold transition-colors disabled:opacity-50 ${
+                            selected
+                              ? 'bg-lime-400/20 border-lime-400 text-lime-200'
+                              : 'bg-zinc-900 hover:bg-zinc-800 border-zinc-800 text-zinc-300'
+                          }`}
+                        >
+                          {preset}
+                        </button>
+                      )
+                    })}
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-semibold text-zinc-400">
+                        O escribe vuestro propio castigo
+                      </span>
+                      <span className="text-[11px] text-zinc-500 tabular-nums">
+                        {stakeDraft.trim().length}/100
+                      </span>
+                    </div>
+                    <input
+                      id="roulette-stake-input"
+                      type="text"
+                      value={stakeDraft}
+                      onChange={(e) => {
+                        setStakeDraft(e.target.value)
+                        if (error) setError(null)
+                      }}
+                      maxLength={100}
+                      disabled={spinning || savingStake}
+                      placeholder="Ej: El último paga la ronda del viernes 🍻"
+                      className="w-full rounded-xl bg-zinc-900 border border-zinc-700 focus:border-lime-400 focus:outline-none px-3.5 py-2.5 text-sm font-semibold text-zinc-100 placeholder:text-zinc-600 transition-colors disabled:opacity-60"
+                    />
+                  </div>
+
+                  {error && (
+                    <div className="rounded-xl bg-rose-500/10 border border-rose-500/30 px-3 py-2 flex items-center gap-2 text-xs text-rose-300">
+                      <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+                      <span>{error}</span>
+                    </div>
+                  )}
+
                   <button
-                    key={preset}
-                    type="button"
-                    disabled={spinning || savingStake}
-                    onClick={() => {
-                      setStakeDraft(preset)
-                      if (error) setError(null)
-                    }}
-                    className={`rounded-xl border px-2.5 py-1.5 text-left text-[11px] font-semibold transition-colors disabled:opacity-50 ${
-                      selected
-                        ? 'bg-lime-400/20 border-lime-400 text-lime-200'
-                        : 'bg-zinc-900 hover:bg-zinc-800 border-zinc-800 text-zinc-300'
-                    }`}
+                    type="submit"
+                    disabled={
+                      spinning || savingStake || stakeDraft.trim().length === 0
+                    }
+                    className="w-full rounded-xl bg-lime-400 hover:bg-lime-300 active:scale-[0.99] text-zinc-950 font-black text-sm py-3 px-4 flex items-center justify-center gap-2 transition-all disabled:opacity-50"
                   >
-                    {preset}
+                    {savingStake ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <span>Guardando pacto...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Check className="w-4 h-4 stroke-[2.5]" />
+                        <span>Guardar como pacto activo</span>
+                      </>
+                    )}
                   </button>
-                )
-              })}
-            </div>
-
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-semibold text-zinc-400">
-                  O escribe vuestro propio castigo
-                </span>
-                <span className="text-[11px] text-zinc-500 tabular-nums">
-                  {stakeDraft.trim().length}/100
-                </span>
-              </div>
-              <input
-                id="roulette-stake-input"
-                type="text"
-                value={stakeDraft}
-                onChange={(e) => {
-                  setStakeDraft(e.target.value)
-                  if (error) setError(null)
-                }}
-                maxLength={100}
-                disabled={spinning || savingStake}
-                placeholder="Ej: El último paga la ronda del viernes 🍻"
-                className="w-full rounded-xl bg-zinc-900 border border-zinc-700 focus:border-lime-400 focus:outline-none px-3.5 py-2.5 text-sm font-semibold text-zinc-100 placeholder:text-zinc-600 transition-colors disabled:opacity-60"
-              />
-            </div>
-
-            {error && (
-              <div className="rounded-xl bg-rose-500/10 border border-rose-500/30 px-3 py-2 flex items-center gap-2 text-xs text-rose-300">
-                <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
-                <span>{error}</span>
-              </div>
-            )}
-
-            <button
-              type="submit"
-              disabled={spinning || savingStake || stakeDraft.trim().length === 0}
-              className="w-full rounded-xl bg-lime-400 hover:bg-lime-300 active:scale-[0.99] text-zinc-950 font-black text-sm py-3 px-4 flex items-center justify-center gap-2 transition-all disabled:opacity-50"
-            >
-              {savingStake ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                  <span>Guardando pacto...</span>
-                </>
+                </form>
               ) : (
-                <>
-                  <Check className="w-4 h-4 stroke-[2.5]" />
-                  <span>Guardar como pacto activo</span>
-                </>
-              )}
-            </button>
-          </form>
+                <div className="rounded-2xl bg-zinc-950/90 border border-zinc-800 p-4 space-y-3">
+                  <div className="flex items-start gap-2.5">
+                    <span className="w-8 h-8 rounded-xl bg-zinc-900 border border-zinc-800 flex items-center justify-center shrink-0 mt-0.5">
+                      <Lock className="w-4 h-4 text-amber-400" />
+                    </span>
+                    <div className="min-w-0">
+                      <p className="text-xs font-extrabold text-zinc-100 leading-snug">
+                        Solo {activeChooserName} puede elegir el castigo de esta
+                        semana
+                      </p>
+                      <p className="text-[11px] text-zinc-400 mt-0.5 leading-relaxed">
+                        En cuanto lo guarde, se actualizará para todo el grupo y
+                        recibiréis un aviso.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl bg-zinc-900/90 border border-zinc-800 px-3.5 py-2.5">
+                    <p className="text-[10px] font-bold uppercase tracking-wider text-zinc-500">
+                      Castigo semanal actual
+                    </p>
+                    <p className="text-sm font-bold text-zinc-100 mt-0.5 break-words">
+                      {group.weekly_stake}
+                    </p>
+                  </div>
+                </div>
+              )
+            ) : (
+              <div className="rounded-2xl bg-zinc-950/90 border border-zinc-800 p-4 space-y-2.5">
+                <p className="text-xs font-semibold text-zinc-300 leading-relaxed">
+                  🎲 Gira la ruleta para sortear quién tendrá permiso exclusivo
+                  para fijar el castigo semanal del grupo.
+                </p>
+                <div className="rounded-xl bg-zinc-900/90 border border-zinc-800 px-3.5 py-2.5">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-zinc-500">
+                    Castigo semanal actual
+                  </p>
+                  <p className="text-sm font-bold text-zinc-100 mt-0.5 break-words">
+                    {group.weekly_stake}
+                  </p>
+                </div>
+              </div>
+            ))}
         </div>
       </div>
     </div>

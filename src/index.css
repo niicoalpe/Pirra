@@ -24,20 +24,27 @@
 
 .pirra-top-header {
   background-color: #09090b;
+  background-image: none;
+  box-shadow: none;
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
   transform: none;
 }
 
-.pirra-ios-top-shield {
-  position: fixed;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: env(safe-area-inset-top, 0px);
-  background-color: #09090b;
-  pointer-events: none;
-  z-index: 25;
+@media (max-width: 768px) {
+  input,
+  textarea,
+  select {
+    font-size: 16px;
+  }
+}
+
+@supports (-webkit-touch-callout: none) {
+  input,
+  textarea,
+  select {
+    font-size: 16px;
+  }
 }
 
 @keyframes pirra-toast-in {

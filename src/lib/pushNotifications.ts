@@ -255,3 +255,25 @@ export async function subscribeUserToPush(userId: string): Promise<void> {
     throw new Error(insertError.message)
   }
 }
+
+export interface SendPushPayload {
+  group_id: string
+  title: string
+  body: string
+  url: string
+}
+
+export function notifyGroupPush(payload: SendPushPayload): void {
+  if (!isSupabaseConfigured) return
+
+  void supabase.functions
+    .invoke('send-push', { body: payload })
+    .then(({ error }) => {
+      if (error) {
+        console.warn('No se pudo enviar la notificación push:', error.message)
+      }
+    })
+    .catch((err: unknown) => {
+      console.warn('Error al invocar send-push:', err)
+    })
+}

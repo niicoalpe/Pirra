@@ -11,13 +11,13 @@ import {
   MessageCircle,
   Plus,
   UserPen,
+  UserPlus,
 } from 'lucide-react'
 import type { GroupMembership } from '../hooks/usePirraSession'
 import { isIosDevice } from '../lib/pushNotifications'
 import {
   buildWhatsAppShareMessage,
   copyTextToClipboard,
-  getGroupInviteUrl,
   shareOnWhatsApp,
 } from '../lib/shareUtils'
 import { MemberAvatar } from './MemberAvatar'
@@ -32,6 +32,7 @@ interface HeaderProps {
   onOpenHowItWorks?: () => void
   canInstallApp?: boolean
   onInstallApp?: () => void
+  onToast?: (message: string) => void
   onSignOut: () => Promise<void>
 }
 
@@ -45,53 +46,61 @@ export function Header({
   onOpenHowItWorks,
   canInstallApp = false,
   onInstallApp,
+  onToast,
   onSignOut,
 }: HeaderProps) {
-  const [copiedForGroupId, setCopiedForGroupId] = useState<string | null>(null)
   const [codeCopiedForGroupId, setCodeCopiedForGroupId] = useState<
     string | null
   >(null)
   const [menuOpen, setMenuOpen] = useState(false)
+  const [inviteOpen, setInviteOpen] = useState(false)
   const menuRef = useRef<HTMLDivElement>(null)
-  const copyTimeoutRef = useRef<number | null>(null)
+  const inviteRef = useRef<HTMLDivElement>(null)
   const codeCopyTimeoutRef = useRef<number | null>(null)
 
   const { group, member } = activeMembership
   const formattedInviteCode = group.invite_code.toUpperCase()
-  const copied = copiedForGroupId === group.id
   const codeCopied = codeCopiedForGroupId === group.id
 
   useEffect(() => {
-    if (!menuOpen) return
+    if (!menuOpen && !inviteOpen) return
+
     const handleOutsideClick = (event: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
+      const target = event.target as Node
+      if (menuOpen && menuRef.current && !menuRef.current.contains(target)) {
         setMenuOpen(false)
       }
+      if (
+        inviteOpen &&
+        inviteRef.current &&
+        !inviteRef.current.contains(target)
+      ) {
+        setInviteOpen(false)
+      }
     }
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setMenuOpen(false)
+        setInviteOpen(false)
+      }
+    }
+
     document.addEventListener('mousedown', handleOutsideClick)
-    return () => document.removeEventListener('mousedown', handleOutsideClick)
-  }, [menuOpen])
+    document.addEventListener('keydown', handleKeyDown)
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick)
+      document.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [menuOpen, inviteOpen])
 
   useEffect(() => {
     return () => {
-      if (copyTimeoutRef.current !== null) {
-        window.clearTimeout(copyTimeoutRef.current)
-      }
       if (codeCopyTimeoutRef.current !== null) {
         window.clearTimeout(codeCopyTimeoutRef.current)
       }
     }
   }, [])
-
-  const showCopiedFeedback = () => {
-    setCopiedForGroupId(group.id)
-    if (copyTimeoutRef.current !== null) {
-      window.clearTimeout(copyTimeoutRef.current)
-    }
-    copyTimeoutRef.current = window.setTimeout(() => {
-      setCopiedForGroupId(null)
-    }, 2000)
-  }
 
   const showCodeCopiedFeedback = () => {
     setCodeCopiedForGroupId(group.id)
@@ -103,45 +112,46 @@ export function Header({
     }, 2200)
   }
 
-  const handleCopyInvite = async () => {
-    const inviteUrl = getGroupInviteUrl(group.invite_code)
-    await copyTextToClipboard(inviteUrl)
-    showCopiedFeedback()
-  }
-
-  const handleCopyGroupCode = async () => {
+  const handleCopyGroupCode = async (closePopover = false) => {
     await copyTextToClipboard(formattedInviteCode)
     showCodeCopiedFeedback()
+    onToast?.('✅ Código copiado')
+    if (closePopover) {
+      setInviteOpen(false)
+    }
   }
 
   const handleWhatsAppInvite = async () => {
     const message = buildWhatsAppShareMessage(group)
     const result = await shareOnWhatsApp(message)
     if (result === 'copied') {
-      showCopiedFeedback()
+      onToast?.('✅ Invitación copiada al portapapeles')
     }
   }
 
   return (
-    <header className="pirra-top-header sticky top-0 z-20 bg-zinc-950 border-b border-zinc-800 px-4 pt-[calc(0.75rem+env(safe-area-inset-top))] pb-3 flex items-center justify-between gap-2">
+    <header className="pirra-top-header sticky top-0 z-20 bg-[#09090b] border-b border-zinc-800 px-4 pt-[calc(0.75rem+env(safe-area-inset-top))] pb-3 flex items-center justify-between gap-2">
       {/* Izquierda: Logo + selector de grupo */}
       <div className="relative min-w-0" ref={menuRef}>
         <button
           type="button"
-          onClick={() => setMenuOpen((prev) => !prev)}
+          onClick={() => {
+            setInviteOpen(false)
+            setMenuOpen((prev) => !prev)
+          }}
           aria-expanded={menuOpen}
-          className="flex items-center gap-2.5 min-w-0 rounded-xl pr-2 py-0.5 hover:bg-zinc-900 transition-colors"
+          className="max-w-full flex items-center gap-2.5 min-w-0 rounded-xl pr-2 py-0.5 hover:bg-zinc-900 transition-colors"
         >
           <div className="w-8 h-8 rounded-xl bg-lime-400 text-zinc-950 font-black text-lg flex items-center justify-center shrink-0">
             P
           </div>
           <div className="min-w-0 text-left">
-            <div className="flex items-center gap-1">
-              <span className="text-sm font-black tracking-tight text-zinc-50 truncate max-w-[130px]">
+            <div className="flex items-center gap-1 min-w-0">
+              <span className="text-sm font-black tracking-tight text-zinc-50 truncate">
                 {group.name}
               </span>
               <ChevronDown
-                className={`w-3.5 h-3.5 text-zinc-400 shrink-0 ${
+                className={`w-3.5 h-3.5 text-zinc-400 shrink-0 transition-transform ${
                   menuOpen ? 'rotate-180' : ''
                 }`}
               />
@@ -156,16 +166,13 @@ export function Header({
               <p className="text-[11px] text-zinc-400 truncate leading-none">
                 @{member.nickname}
               </p>
-              <span className="text-[10px] font-mono font-bold tracking-wider text-zinc-500 shrink-0 hidden min-[370px]:inline">
-                · #{formattedInviteCode}
-              </span>
             </div>
           </div>
         </button>
 
         {menuOpen && (
           <div className="absolute left-0 mt-2 w-72 max-w-[calc(100vw-2rem)] rounded-2xl bg-zinc-900 border border-zinc-800 shadow-2xl shadow-black/70 p-2.5 space-y-2 z-40">
-            {/* Código de invitación directo (sin WhatsApp) */}
+            {/* Código de invitación directo */}
             <div className="rounded-xl bg-zinc-950 border border-zinc-800 p-2.5">
               <div className="flex items-center justify-between gap-2">
                 <div className="min-w-0">
@@ -179,7 +186,7 @@ export function Header({
 
                 <button
                   type="button"
-                  onClick={() => void handleCopyGroupCode()}
+                  onClick={() => void handleCopyGroupCode(false)}
                   aria-label={`Copiar código del grupo ${formattedInviteCode}`}
                   className={`inline-flex items-center justify-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs font-extrabold transition-colors shrink-0 ${
                     codeCopied
@@ -213,7 +220,6 @@ export function Header({
                       type="button"
                       onClick={() => {
                         onSelectGroup(m.group.id)
-                        setCopiedForGroupId(null)
                         setCodeCopiedForGroupId(null)
                         setMenuOpen(false)
                       }}
@@ -332,35 +338,84 @@ export function Header({
         )}
       </div>
 
-      {/* Derecha: Compartir en WhatsApp + copiar invitación + saldo */}
+      {/* Derecha: Menú unificado Invitar + saldo */}
       <div className="flex items-center gap-1.5 shrink-0">
-        <button
-          type="button"
-          onClick={() => void handleWhatsAppInvite()}
-          title={`Compartir invitación de ${group.name} en WhatsApp`}
-          className="inline-flex items-center gap-1.5 rounded-full border border-[#25D366]/40 bg-[#25D366]/15 hover:bg-[#25D366]/25 px-2.5 py-1 text-xs font-semibold text-[#25D366] transition-colors"
-        >
-          <MessageCircle className="w-3.5 h-3.5" />
-          <span>Invitar</span>
-        </button>
+        <div className="relative" ref={inviteRef}>
+          <button
+            type="button"
+            onClick={() => {
+              setMenuOpen(false)
+              setInviteOpen((prev) => !prev)
+            }}
+            aria-expanded={inviteOpen}
+            aria-haspopup="menu"
+            title={`Invitar a ${group.name}`}
+            className="inline-flex items-center gap-1.5 rounded-full border border-[#25D366]/40 bg-[#25D366]/15 hover:bg-[#25D366]/25 px-2.5 py-1 text-xs font-semibold text-[#25D366] transition-colors"
+          >
+            <UserPlus className="w-3.5 h-3.5" />
+            <span>Invitar</span>
+            <ChevronDown
+              className={`w-3 h-3 transition-transform ${
+                inviteOpen ? 'rotate-180' : ''
+              }`}
+            />
+          </button>
 
-        <button
-          type="button"
-          onClick={() => void handleCopyInvite()}
-          aria-label="Copiar enlace de invitación"
-          title={`Copiar enlace de invitación (${formattedInviteCode})`}
-          className={`inline-flex items-center justify-center rounded-full border p-1.5 text-xs font-semibold transition-colors ${
-            copied
-              ? 'bg-lime-400/15 border-lime-400/50 text-lime-300'
-              : 'bg-zinc-900 hover:bg-zinc-800 border-zinc-800 text-zinc-400 hover:text-zinc-200'
-          }`}
-        >
-          {copied ? (
-            <Check className="w-3.5 h-3.5 text-lime-400" />
-          ) : (
-            <Copy className="w-3.5 h-3.5" />
+          {inviteOpen && (
+            <div
+              role="menu"
+              aria-label="Opciones de invitación"
+              className="absolute right-0 mt-2 w-72 max-w-[calc(100vw-2rem)] rounded-2xl bg-zinc-900 border border-zinc-800 shadow-2xl shadow-black/80 p-2.5 space-y-2 z-40"
+            >
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setInviteOpen(false)
+                  void handleWhatsAppInvite()
+                }}
+                className="w-full flex items-center gap-2.5 rounded-xl border border-[#25D366]/35 bg-[#25D366]/15 hover:bg-[#25D366]/25 px-3 py-2.5 text-left transition-colors"
+              >
+                <span className="w-8 h-8 rounded-lg bg-[#25D366]/20 flex items-center justify-center shrink-0">
+                  <MessageCircle className="w-4 h-4 text-[#25D366]" />
+                </span>
+                <div className="min-w-0">
+                  <p className="text-xs font-extrabold text-[#25D366] leading-tight">
+                    Compartir enlace por WhatsApp
+                  </p>
+                  <p className="text-[11px] text-zinc-400 mt-0.5 leading-tight">
+                    Envía invitación directa al grupo
+                  </p>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => void handleCopyGroupCode(true)}
+                className="w-full flex items-center justify-between gap-2.5 rounded-xl border border-zinc-800 bg-zinc-950 hover:bg-zinc-800/80 hover:border-lime-400/40 px-3 py-2.5 text-left transition-colors"
+              >
+                <div className="min-w-0">
+                  <p className="text-xs font-extrabold text-zinc-100 flex items-center gap-1.5 leading-tight">
+                    {codeCopied ? (
+                      <Check className="w-3.5 h-3.5 text-lime-400 shrink-0" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5 text-lime-400 shrink-0" />
+                    )}
+                    <span>Copiar código</span>
+                  </p>
+                  <p className="font-mono text-lg font-black tracking-[0.22em] text-lime-300 leading-tight mt-1">
+                    {formattedInviteCode}
+                  </p>
+                </div>
+
+                <span className="inline-flex items-center rounded-lg bg-lime-400/15 border border-lime-400/30 px-2.5 py-1 text-[11px] font-extrabold text-lime-300 shrink-0">
+                  {codeCopied ? 'Copiado' : 'Copiar'}
+                </span>
+              </button>
+            </div>
           )}
-        </button>
+        </div>
 
         <div
           title="Tu saldo actual"

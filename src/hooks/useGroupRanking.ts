@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { notifyGroupPush } from '../lib/pushNotifications'
 import { supabase } from '../lib/supabase'
 import type { Group, GroupMember, WeeklyHistory } from '../types/database'
 
@@ -8,6 +9,12 @@ export interface StoredStakeChooser {
   userId: string
   nickname: string
   weekStart: string
+}
+
+export interface SpinStakeChooserResult {
+  chooser_user_id: string
+  chooser_nickname: string
+  already_chosen: boolean
 }
 
 type StoredChooserMap = Record<string, StoredStakeChooser>
@@ -92,7 +99,8 @@ async function queryGroupRanking(groupId: string): Promise<RankingData> {
 
 export function useGroupRanking(
   groupId: string | null,
-  currentWeekStart?: string | null
+  currentWeekStart?: string | null,
+  currentMemberNickname?: string | null
 ) {
   const [members, setMembers] = useState<GroupMember[]>([])
   const [history, setHistory] = useState<WeeklyHistory[]>([])
@@ -160,27 +168,107 @@ export function useGroupRanking(
         throw new Error('No hay ningún grupo activo seleccionado')
       }
 
+      const cleanStake = stake.trim()
       const { data, error: rpcError } = await supabase.rpc('update_group_stake', {
         p_group_id: groupId,
-        p_stake: stake.trim(),
+        p_stake: cleanStake,
       })
 
       if (rpcError) {
         throw new Error(rpcError.message)
       }
 
-      return data as Group
+      const updatedGroup = data as Group
+      const actorNickname =
+        currentMemberNickname?.trim() ||
+        updatedGroup.stake_chooser_nickname?.trim() ||
+        'Un miembro'
+
+      notifyGroupPush({
+        group_id: groupId,
+        title: 'Pirra',
+        body: `⚖️ ${actorNickname} ha fijado el castigo semanal: "${updatedGroup.weekly_stake}"`,
+        url: '/?tab=ranking',
+      })
+
+      return updatedGroup
     },
-    [groupId]
+    [groupId, currentMemberNickname]
   )
 
-  const setGroupStakeChooser = useCallback(
-    async (chooserMember: GroupMember): Promise<void> => {
-      if (!groupId) return
+  const spinGroupStakeChooser = useCallback(
+    async (candidateMember: GroupMember): Promise<SpinStakeChooserResult> => {
+      if (!groupId) {
+        throw new Error('No hay ningún grupo activo seleccionado')
+      }
+
+      const { data, error: rpcError } = await supabase.rpc(
+        'spin_group_stake_chooser',
+        {
+          p_group_id: groupId,
+          p_candidate_user_id: candidateMember.user_id,
+          p_candidate_nickname: candidateMember.nickname,
+        }
+      )
+
+      if (rpcError) {
+        // Fallback seguro solo si la migración 011 aún no estuviera aplicada en remoto
+        if (rpcError.code === 'PGRST202') {
+          const existingLocal = resolveChooserFromMap(
+            readStoredChooserMap(),
+            groupId,
+            currentWeekStart
+          )
+          if (existingLocal) {
+            return {
+              chooser_user_id: existingLocal.userId,
+              chooser_nickname: existingLocal.nickname,
+              already_chosen: true,
+            }
+          }
+
+          await supabase
+            .rpc('set_group_stake_chooser', {
+              p_group_id: groupId,
+              p_chooser_user_id: candidateMember.user_id,
+            })
+            .then(() => undefined, () => undefined)
+
+          const fallbackEntry: StoredStakeChooser = {
+            userId: candidateMember.user_id,
+            nickname: candidateMember.nickname,
+            weekStart: currentWeekStart ?? '',
+          }
+          setChooserMap((prev) => {
+            const next = { ...prev, [groupId]: fallbackEntry }
+            writeStoredChooserMap(next)
+            return next
+          })
+
+          return {
+            chooser_user_id: candidateMember.user_id,
+            chooser_nickname: candidateMember.nickname,
+            already_chosen: false,
+          }
+        }
+
+        throw new Error(rpcError.message)
+      }
+
+      const raw = data as Partial<SpinStakeChooserResult> | null
+      const chooserUserId =
+        typeof raw?.chooser_user_id === 'string' && raw.chooser_user_id
+          ? raw.chooser_user_id
+          : candidateMember.user_id
+      const chooserNickname =
+        typeof raw?.chooser_nickname === 'string' && raw.chooser_nickname
+          ? raw.chooser_nickname
+          : candidateMember.nickname
+      const alreadyChosen = Boolean(raw?.already_chosen)
 
       const entry: StoredStakeChooser = {
-        userId: chooserMember.user_id,
-        nickname: chooserMember.nickname,
+        userId: chooserUserId,
+        nickname: chooserNickname,
         weekStart: currentWeekStart ?? '',
       }
       setChooserMap((prev) => {
@@ -189,21 +277,10 @@ export function useGroupRanking(
         return next
       })
 
-      const { error: rpcError } = await supabase.rpc(
-        'set_group_stake_chooser',
-        {
-          p_group_id: groupId,
-          p_chooser_user_id: chooserMember.user_id,
-        }
-      )
-
-      if (rpcError) {
-        // Si la migración 010 aún no se ha desplegado en Supabase remoto,
-        // conservamos la persistencia local de la semana sin interrumpir el flujo.
-        console.warn(
-          'Aviso al sincronizar elegido de la ruleta en servidor:',
-          rpcError.message
-        )
+      return {
+        chooser_user_id: chooserUserId,
+        chooser_nickname: chooserNickname,
+        already_chosen: alreadyChosen,
       }
     },
     [groupId, currentWeekStart]
@@ -235,7 +312,7 @@ export function useGroupRanking(
     localChooser,
     refetch,
     updateGroupStake,
-    setGroupStakeChooser,
+    spinGroupStakeChooser,
     claimDailyRescue,
   }
 }

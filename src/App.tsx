@@ -41,7 +41,11 @@ export function App() {
   const { canInstall, showIosModal, closeIosModal, promptInstall } =
     usePwaInstall()
 
-  const [activeTab, setActiveTab] = useState<Tab>('apuestas')
+  const [activeTab, setActiveTab] = useState<Tab>(() => {
+    if (typeof window === 'undefined') return 'apuestas'
+    const params = new URLSearchParams(window.location.search)
+    return params.get('tab') === 'ranking' ? 'ranking' : 'apuestas'
+  })
   const [showGroupModal, setShowGroupModal] = useState(false)
   const [showEditProfileModal, setShowEditProfileModal] = useState(false)
   const [showHowItWorksModal, setShowHowItWorksModal] = useState(false)
@@ -50,6 +54,18 @@ export function App() {
     null
   )
   const toastTimerRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const url = new URL(window.location.href)
+    if (url.searchParams.get('tab') === 'ranking') {
+      url.searchParams.delete('tab')
+      const nextSearch = url.searchParams.toString()
+      const nextUrl =
+        url.pathname + (nextSearch ? `?${nextSearch}` : '') + url.hash
+      window.history.replaceState(window.history.state, '', nextUrl)
+    }
+  }, [])
 
   const showToast = useCallback((message: string) => {
     navigator.vibrate?.(20)
@@ -86,11 +102,12 @@ export function App() {
     localChooser,
     refetch: refetchRanking,
     updateGroupStake,
-    setGroupStakeChooser,
+    spinGroupStakeChooser,
     claimDailyRescue,
   } = useGroupRanking(
     activeMembership?.group.id ?? null,
-    activeMembership?.group.current_week_start ?? null
+    activeMembership?.group.current_week_start ?? null,
+    activeMembership?.member.nickname ?? null
   )
 
   const handleBalanceChanged = useCallback(async () => {
@@ -164,25 +181,30 @@ export function App() {
       (m) => m.group.invite_code.toUpperCase() === pendingJoinCode
     )
 
-  const effectiveChooserUserId =
-    activeMembership.group.stake_chooser_user_id ?? localChooser?.userId ?? null
-  const effectiveChooserNickname =
-    activeMembership.group.stake_chooser_nickname ??
-    localChooser?.nickname ??
-    null
+  const serverHasChooserField =
+    'stake_chooser_user_id' in activeMembership.group
+  const effectiveChooserUserId = serverHasChooserField
+    ? (activeMembership.group.stake_chooser_user_id ?? null)
+    : (localChooser?.userId ?? null)
+  const effectiveChooserNickname = serverHasChooserField
+    ? (activeMembership.group.stake_chooser_nickname ??
+      (activeMembership.group.stake_chooser_user_id
+        ? (localChooser?.nickname ?? null)
+        : null))
+    : (localChooser?.nickname ?? null)
 
   const handleOpenRoulette = () => {
     setShowRouletteModal(true)
-    if (rankingMembers.length === 0 && !rankingLoading) {
+    if (!rankingLoading) {
       void refetchRanking()
     }
+    void refreshMemberships()
   }
 
   return (
-    <div className="min-h-dvh bg-zinc-950 text-zinc-100">
-      <div aria-hidden="true" className="pirra-ios-top-shield" />
+    <div className="min-h-dvh bg-[#09090b] text-zinc-100">
       <Toast message={toast?.message ?? null} toastKey={toast?.id} />
-      <div className="max-w-md mx-auto min-h-dvh flex flex-col relative border-x border-zinc-900/80 bg-zinc-950">
+      <div className="max-w-md mx-auto min-h-dvh flex flex-col relative border-x border-zinc-900/80 bg-[#09090b]">
         {/* Cabecera */}
         <Header
           activeMembership={activeMembership}
@@ -196,6 +218,7 @@ export function App() {
           onInstallApp={() => {
             void promptInstall()
           }}
+          onToast={showToast}
           onSignOut={signOut}
         />
 
@@ -370,12 +393,11 @@ export function App() {
           group={activeMembership.group}
           currentMember={activeMembership.member}
           members={rankingMembers}
+          membersLoading={rankingLoading}
           initialChooserUserId={effectiveChooserUserId}
           initialChooserNickname={effectiveChooserNickname}
-          onSelectChooser={async (chosen) => {
-            await setGroupStakeChooser(chosen)
-            await refreshMemberships()
-          }}
+          onSpinChooser={spinGroupStakeChooser}
+          onSpinComplete={refreshMemberships}
           onSaveStake={async (nextStake) => {
             await updateGroupStake(nextStake)
             await refreshMemberships()

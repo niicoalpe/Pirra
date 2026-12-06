@@ -140,6 +140,8 @@ export function RankingTab({
 
   const chooserDisplayName =
     chooserMember?.nickname ?? stakeChooserNickname ?? null
+  const canCurrentUserEditStake =
+    !stakeChooserUserId || stakeChooserUserId === currentMember.user_id
 
   const handleStartEditStake = () => {
     setStakeDraft(group.weekly_stake)
@@ -275,7 +277,7 @@ export function RankingTab({
             </div>
           </div>
 
-          {!editingStake && (
+          {!editingStake && canCurrentUserEditStake && (
             <button
               type="button"
               onClick={handleStartEditStake}
@@ -288,7 +290,7 @@ export function RankingTab({
           )}
         </div>
 
-        {editingStake ? (
+        {editingStake && canCurrentUserEditStake ? (
           <div className="mt-3 space-y-2">
             <div className="flex items-center gap-2">
               <input

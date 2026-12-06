@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { compressProofImage } from '../lib/imageUtils'
-import { isSupabaseConfigured, supabase } from '../lib/supabase'
+import { notifyGroupPush } from '../lib/pushNotifications'
+import { supabase } from '../lib/supabase'
 import type {
   Bet,
   BetOption,
@@ -33,28 +34,6 @@ export interface EnrichedBet {
   myWager: WagerWithMember | null
   participantCount: number
   reactions: BetReaction[]
-}
-
-interface SendPushPayload {
-  group_id: string
-  title: string
-  body: string
-  url: string
-}
-
-function notifyGroupPush(payload: SendPushPayload): void {
-  if (!isSupabaseConfigured) return
-
-  void supabase.functions
-    .invoke('send-push', { body: payload })
-    .then(({ error }) => {
-      if (error) {
-        console.warn('No se pudo enviar la notificación push:', error.message)
-      }
-    })
-    .catch((err: unknown) => {
-      console.warn('Error al invocar send-push:', err)
-    })
 }
 
 export function useNow(intervalMs = 1000): number {
