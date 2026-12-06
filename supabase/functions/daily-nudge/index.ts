@@ -12,7 +12,7 @@
  */
 
 import { createClient } from 'npm:@supabase/supabase-js@2'
-import webpush from 'npm:web-push'
+import * as webpush from "npm:web-push";
 
 const corsHeaders: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
