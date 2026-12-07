@@ -145,7 +145,8 @@ export function App() {
     activeMembership?.group.id ?? null,
     user?.id ?? null,
     handleRealtimeBetResolved,
-    handleReactionError
+    handleReactionError,
+    activeMembership?.member.nickname ?? null
   )
 
   if (authLoading || (user && groupsLoading && memberships.length === 0)) {

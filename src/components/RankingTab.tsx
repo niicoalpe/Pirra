@@ -20,6 +20,7 @@ import {
   formatCountdown,
   getCurrentWeekSundayLimit,
 } from '../lib/betUtils'
+import { useRouletteSpunThisWeek } from '../lib/rouletteStorage'
 import {
   buildWhatsAppShareMessage,
   shareOnWhatsApp,
@@ -143,9 +144,16 @@ export function RankingTab({
 
   const chooserDisplayName =
     chooserMember?.nickname ?? stakeChooserNickname ?? null
+  const hasOfficialChooser = Boolean(stakeChooserUserId || chooserDisplayName)
+  const { hasSpunThisWeek } = useRouletteSpunThisWeek(
+    group.id,
+    group.current_week_start,
+    currentMember.user_id
+  )
   const isStakeLocked = stakeLocked ?? Boolean(group.stake_locked)
   const canCurrentUserEditStake = Boolean(
-    !isStakeLocked &&
+    hasSpunThisWeek &&
+      !isStakeLocked &&
       stakeChooserUserId &&
       stakeChooserUserId === currentMember.user_id
   )
@@ -353,21 +361,26 @@ export function RankingTab({
               {group.weekly_stake}
             </p>
 
-            {chooserDisplayName && (
-              <div className="mt-2.5 inline-flex items-center gap-1.5 rounded-full bg-zinc-950/85 border border-lime-400/30 px-2.5 py-1 text-[11px] font-bold text-lime-300">
-                {chooserMember && (
-                  <MemberAvatar
-                    nickname={chooserMember.nickname}
-                    avatarUrl={chooserMember.avatar_url}
-                    avatarEmoji={chooserMember.avatar_emoji}
-                    size="xs"
-                  />
-                )}
-                <span className="truncate max-w-[220px]">
-                  Decide el castigo: @{chooserDisplayName}
-                </span>
-              </div>
-            )}
+            {hasOfficialChooser &&
+              (hasSpunThisWeek && chooserDisplayName ? (
+                <div className="mt-2.5 inline-flex items-center gap-1.5 rounded-full bg-zinc-950/85 border border-lime-400/30 px-2.5 py-1 text-[11px] font-bold text-lime-300">
+                  {chooserMember && (
+                    <MemberAvatar
+                      nickname={chooserMember.nickname}
+                      avatarUrl={chooserMember.avatar_url}
+                      avatarEmoji={chooserMember.avatar_emoji}
+                      size="xs"
+                    />
+                  )}
+                  <span className="truncate max-w-[220px]">
+                    Decide el castigo: @{chooserDisplayName}
+                  </span>
+                </div>
+              ) : !hasSpunThisWeek ? (
+                <div className="mt-2.5 inline-flex items-center gap-1.5 rounded-full bg-amber-400/10 border border-amber-400/35 px-2.5 py-1 text-[11px] font-bold text-amber-300">
+                  <span>🎁 ¡Ya hay ganador! Tira la ruleta para descubrirlo</span>
+                </div>
+              ) : null)}
 
             {onOpenRoulette && (
               <div className="mt-3.5 pt-3 border-t border-zinc-800/80 flex items-center justify-between gap-2">

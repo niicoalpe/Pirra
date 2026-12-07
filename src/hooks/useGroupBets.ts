@@ -166,7 +166,8 @@ export function useGroupBets(
   groupId: string | null,
   userId: string | null,
   onRealtimeBetResolved?: () => void,
-  onReactionError?: () => void
+  onReactionError?: () => void,
+  currentMemberNickname?: string | null
 ) {
   const [bets, setBets] = useState<EnrichedBet[]>([])
   const [loadedKey, setLoadedKey] = useState<string | null>(null)
@@ -300,6 +301,7 @@ export function useGroupBets(
     setError(null)
     try {
       const data = await queryGroupBets(groupId, userId)
+      betsRef.current = data
       setBets(data)
       setLoadedKey(currentKey)
     } catch (err) {
@@ -323,10 +325,51 @@ export function useGroupBets(
         throw new Error(rpcError.message)
       }
 
+      const cachedBet = betsRef.current.find((item) => item.bet.id === betId)
+      let targetGroupId = cachedBet?.bet.group_id ?? groupId
+      let betTitle = cachedBet?.bet.title?.trim() ?? ''
+      let actorNickname =
+        currentMemberNickname?.trim() ||
+        cachedBet?.myWager?.nickname?.trim() ||
+        (userId && cachedBet?.bet.creator_id === userId
+          ? cachedBet.creatorNickname.trim()
+          : '')
+
+      let notified = false
+      if (targetGroupId && actorNickname && betTitle) {
+        notifyGroupPush({
+          group_id: targetGroupId,
+          title: 'Pirra',
+          body: `🔥 ${actorNickname} se ha empirrado en "${betTitle}"`,
+          url: '/',
+        })
+        notified = true
+      }
+
       await refetch()
+
+      if (!notified) {
+        const refreshedBet = betsRef.current.find(
+          (item) => item.bet.id === betId
+        )
+        targetGroupId = refreshedBet?.bet.group_id ?? targetGroupId
+        betTitle = refreshedBet?.bet.title?.trim() || betTitle
+        actorNickname =
+          actorNickname || refreshedBet?.myWager?.nickname?.trim() || 'Un colega'
+
+        if (targetGroupId && betTitle) {
+          notifyGroupPush({
+            group_id: targetGroupId,
+            title: 'Pirra',
+            body: `🔥 ${actorNickname} se ha empirrado en "${betTitle}"`,
+            url: '/',
+          })
+        }
+      }
+
       return data as Wager
     },
-    [refetch]
+    [currentMemberNickname, groupId, refetch, userId]
   )
 
   const createBet = useCallback(

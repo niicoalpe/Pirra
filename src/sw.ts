@@ -60,7 +60,7 @@ self.addEventListener('push', (event: PushEvent) => {
   const options: NotificationOptions = {
     body,
     icon: '/pwa-192x192.png',
-    badge: '/pwa-192x192.png',
+    badge: '/notification-badge.png',
     data: { url: targetUrl },
   }
 
