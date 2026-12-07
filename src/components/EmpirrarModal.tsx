@@ -2,11 +2,14 @@ import { useEffect, useState } from 'react'
 import { AlertCircle, Check, Coins, Flame, Loader2, X } from 'lucide-react'
 import type { Bet, BetOption } from '../types/database'
 import { errorMessage } from '../lib/errors'
+import { RouletteGateCard } from './RouletteGateCard'
 
 interface EmpirrarModalProps {
   bet: Bet
   initialOption?: BetOption
   balance: number
+  hasSpunThisWeek: boolean
+  onOpenRoulette: () => void
   onClose: () => void
   onConfirm: (betId: string, option: BetOption, amount: number) => Promise<void>
 }
@@ -17,6 +20,8 @@ export function EmpirrarModal({
   bet,
   initialOption = 'A',
   balance,
+  hasSpunThisWeek,
+  onOpenRoulette,
   onClose,
   onConfirm,
 }: EmpirrarModalProps) {
@@ -39,10 +44,18 @@ export function EmpirrarModal({
   }, [onClose, submitting])
 
   const canSubmit =
-    !submitting && safeBalance > 0 && amount >= 1 && amount <= safeBalance
+    hasSpunThisWeek &&
+    !submitting &&
+    safeBalance > 0 &&
+    amount >= 1 &&
+    amount <= safeBalance
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (!hasSpunThisWeek) {
+      setError('Tira la ruleta semanal antes de empirrar.')
+      return
+    }
     if (!canSubmit) return
 
     setSubmitting(true)
@@ -107,6 +120,18 @@ export function EmpirrarModal({
           </button>
         </div>
 
+        {!hasSpunThisWeek ? (
+          <div className="px-5 pt-4 pb-[calc(env(safe-area-inset-bottom,0px)+1.5rem)]">
+            <RouletteGateCard
+              compact
+              description="Antes de empirrar esta semana, gira la ruleta para descubrir quién elige el castigo."
+              onOpenRoulette={() => {
+                onClose()
+                onOpenRoulette()
+              }}
+            />
+          </div>
+        ) : (
         <form
           onSubmit={(e) => void handleSubmit(e)}
           className="px-5 pt-4 pb-[calc(env(safe-area-inset-bottom,0px)+1.5rem)] space-y-5"
@@ -297,6 +322,7 @@ export function EmpirrarModal({
             )}
           </button>
         </form>
+        )}
       </div>
     </div>
   )

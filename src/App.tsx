@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Flame, Plus, Trophy, Loader2 } from 'lucide-react'
 import { usePirraSession } from './hooks/usePirraSession'
-import { useGroupBets } from './hooks/useGroupBets'
+import { type CreateBetInput, useGroupBets } from './hooks/useGroupBets'
 import { useGroupRanking } from './hooks/useGroupRanking'
 import { usePwaInstall } from './hooks/usePwaInstall'
+import { useRouletteSpunThisWeek } from './lib/rouletteStorage'
+import type { BetOption } from './types/database'
 import { AuthScreen } from './components/AuthScreen'
 import { GroupOnboarding } from './components/GroupOnboarding'
 import { Header } from './components/Header'
@@ -149,6 +151,32 @@ export function App() {
     activeMembership?.member.nickname ?? null
   )
 
+  const { hasSpunThisWeek } = useRouletteSpunThisWeek(
+    activeMembership?.group.id ?? '',
+    activeMembership?.group.current_week_start ?? null,
+    user?.id ?? ''
+  )
+
+  const handlePlaceWager = useCallback(
+    async (betId: string, option: BetOption, amount: number) => {
+      if (!hasSpunThisWeek) {
+        throw new Error('Tira la ruleta semanal antes de empirrar.')
+      }
+      return placeWager(betId, option, amount)
+    },
+    [hasSpunThisWeek, placeWager]
+  )
+
+  const handleCreateBet = useCallback(
+    async (input: CreateBetInput) => {
+      if (!hasSpunThisWeek) {
+        throw new Error('Tira la ruleta semanal antes de crear una apuesta.')
+      }
+      return createBet(input)
+    },
+    [hasSpunThisWeek, createBet]
+  )
+
   if (authLoading || (user && groupsLoading && memberships.length === 0)) {
     return (
       <div className="min-h-dvh bg-[#09090b] text-zinc-100 flex flex-col items-center justify-center gap-3">
@@ -279,8 +307,10 @@ export function App() {
               error={betsError}
               userId={user.id}
               userBalance={activeMembership.member.balance}
+              hasSpunThisWeek={hasSpunThisWeek}
+              onOpenRoulette={handleOpenRoulette}
               onRefetch={refetchBets}
-              onPlaceWager={placeWager}
+              onPlaceWager={handlePlaceWager}
               onResolveBet={resolveBet}
               onToggleReaction={toggleReaction}
               onBalanceChanged={handleBalanceChanged}
@@ -297,7 +327,9 @@ export function App() {
           {activeTab === 'crear' && (
             <CreateBetForm
               activeFreeBetsCount={activeFreeBetsCount}
-              onCreateBet={createBet}
+              hasSpunThisWeek={hasSpunThisWeek}
+              onOpenRoulette={handleOpenRoulette}
+              onCreateBet={handleCreateBet}
               onSuccessRedirect={() => {
                 showToast('🚀 ¡Apuesta lanzada!')
                 setActiveTab('apuestas')

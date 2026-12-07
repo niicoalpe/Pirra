@@ -16,6 +16,7 @@ import {
   formatClosesAtLabel,
 } from '../lib/betUtils'
 import { errorMessage } from '../lib/errors'
+import { RouletteGateCard } from './RouletteGateCard'
 
 interface BetTemplate {
   id: string
@@ -80,12 +81,16 @@ const MAX_FREE_ACTIVE_BETS = 2
 
 interface CreateBetFormProps {
   activeFreeBetsCount: number
+  hasSpunThisWeek: boolean
+  onOpenRoulette: () => void
   onCreateBet: (input: CreateBetInput) => Promise<unknown>
   onSuccessRedirect: () => void
 }
 
 export function CreateBetForm({
   activeFreeBetsCount,
+  hasSpunThisWeek,
+  onOpenRoulette,
   onCreateBet,
   onSuccessRedirect,
 }: CreateBetFormProps) {
@@ -114,6 +119,7 @@ export function CreateBetForm({
     optionB.trim().length > 0
 
   const canSubmit =
+    hasSpunThisWeek &&
     !submitting &&
     !isBlockedByLimit &&
     !closePreview.isWeekClosed &&
@@ -140,6 +146,10 @@ export function CreateBetForm({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (!hasSpunThisWeek) {
+      setError('Tira la ruleta semanal antes de crear una apuesta.')
+      return
+    }
     if (!canSubmit) return
 
     const freshClose = computeClosesAtForDuration(durationHours, Date.now())
@@ -174,6 +184,26 @@ export function CreateBetForm({
     } finally {
       setSubmitting(false)
     }
+  }
+
+  if (!hasSpunThisWeek) {
+    return (
+      <section className="space-y-4 pb-[calc(env(safe-area-inset-bottom,0px)+1.5rem)]">
+        <div>
+          <h2 className="text-sm font-semibold uppercase tracking-wider text-zinc-400">
+            Nueva apuesta
+          </h2>
+          <p className="text-xs text-zinc-500 mt-1">
+            Lanza un reto rápido al grupo para que tus colegas se empirren.
+          </p>
+        </div>
+
+        <RouletteGateCard
+          description="Antes de crear tu primera apuesta de la semana, gira la ruleta para descubrir quién elige el castigo."
+          onOpenRoulette={onOpenRoulette}
+        />
+      </section>
+    )
   }
 
   return (

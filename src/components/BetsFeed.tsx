@@ -43,6 +43,8 @@ interface BetsFeedProps {
   error: string | null
   userId: string
   userBalance: number
+  hasSpunThisWeek: boolean
+  onOpenRoulette: () => void
   onRefetch: () => Promise<void>
   onPlaceWager: (
     betId: string,
@@ -72,6 +74,8 @@ export function BetsFeed({
   error,
   userId,
   userBalance,
+  hasSpunThisWeek,
+  onOpenRoulette,
   onRefetch,
   onPlaceWager,
   onResolveBet,
@@ -169,6 +173,10 @@ export function BetsFeed({
     option: BetOption,
     amount: number
   ) => {
+    if (!hasSpunThisWeek) {
+      onToast?.('🎡 Tira la ruleta semanal primero')
+      return
+    }
     await onPlaceWager(betId, option, amount)
     onToast?.('🔥 ¡Empirrado!')
     await onBalanceChanged()
@@ -487,6 +495,8 @@ export function BetsFeed({
           bet={modalState.bet}
           initialOption={modalState.initialOption}
           balance={userBalance}
+          hasSpunThisWeek={hasSpunThisWeek}
+          onOpenRoulette={onOpenRoulette}
           onClose={() => setModalState(null)}
           onConfirm={handleConfirmWager}
         />
