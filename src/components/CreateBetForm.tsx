@@ -177,7 +177,7 @@ export function CreateBetForm({
   }
 
   return (
-    <section className="space-y-4">
+    <section className="space-y-4 pb-[calc(env(safe-area-inset-bottom,0px)+1.5rem)]">
       {/* Cabecera + indicador discreto anti-spam */}
       <div className="flex items-start justify-between gap-3">
         <div>

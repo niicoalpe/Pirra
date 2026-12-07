@@ -168,7 +168,7 @@ export function EditProfileModal({
         }
       }}
     >
-      <div className="w-full max-w-md max-h-[92dvh] overflow-y-auto rounded-t-3xl sm:rounded-3xl bg-zinc-900 border-t sm:border border-zinc-800 shadow-2xl shadow-black/80 animate-in fade-in slide-in-from-bottom-4 duration-200">
+      <div className="w-full max-w-md max-h-[85dvh] overflow-y-auto rounded-t-3xl sm:rounded-3xl bg-zinc-900 border-t sm:border border-zinc-800 shadow-2xl shadow-black/80 animate-in fade-in slide-in-from-bottom-4 duration-200">
         {/* Handle visual móvil */}
         <div className="flex justify-center pt-2.5 pb-1 sm:hidden">
           <div className="w-10 h-1 rounded-full bg-zinc-700" />
@@ -204,7 +204,10 @@ export function EditProfileModal({
           </button>
         </div>
 
-        <form onSubmit={(e) => void handleSubmit(e)} className="p-5 space-y-5">
+        <form
+          onSubmit={(e) => void handleSubmit(e)}
+          className="px-5 pt-5 pb-[calc(env(safe-area-inset-bottom,0px)+1.5rem)] space-y-5"
+        >
           {/* Vista previa + botones de foto */}
           <div className="rounded-2xl bg-zinc-950/80 border border-zinc-800/90 p-3.5 space-y-3">
             <div className="flex items-center gap-3">
@@ -352,7 +355,7 @@ export function EditProfileModal({
           )}
 
           {/* Botones de acción */}
-          <div className="flex items-center gap-2 pt-1 pb-[max(0.25rem,env(safe-area-inset-bottom))]">
+          <div className="flex items-center gap-2 pt-1">
             <button
               type="button"
               onClick={onClose}

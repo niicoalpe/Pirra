@@ -329,7 +329,7 @@ export function App() {
         {/* Barra de navegación inferior fija */}
         <nav
           aria-label="Navegación principal"
-          className="fixed bottom-0 inset-x-0 mx-auto w-full max-w-md z-30 bg-zinc-950/90 backdrop-blur-xl border-t border-zinc-800/80 px-6 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
+          className="fixed bottom-0 inset-x-0 mx-auto w-full max-w-md z-30 bg-zinc-950/90 backdrop-blur-xl border-t border-zinc-800/80 px-6 pt-2 pb-[max(env(safe-area-inset-bottom,0px),0.75rem)]"
         >
           <div className="grid grid-cols-3 items-center">
             <button
