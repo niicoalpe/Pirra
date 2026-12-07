@@ -74,7 +74,7 @@ export function HowItWorksModal({ onClose }: HowItWorksModalProps) {
         }
       }}
     >
-      <div className="w-full max-w-md max-h-[90dvh] flex flex-col rounded-t-3xl sm:rounded-3xl bg-zinc-900 border-t sm:border border-zinc-800 shadow-2xl shadow-black/80 overflow-hidden animate-in fade-in slide-in-from-bottom-4 duration-200">
+      <div className="w-full max-w-md max-h-[90dvh] flex flex-col rounded-t-3xl sm:rounded-3xl bg-zinc-900 border-t sm:border border-zinc-800 shadow-2xl shadow-black/80 animate-in fade-in slide-in-from-bottom-4 duration-200">
         {/* Handle visual móvil */}
         <div className="flex justify-center pt-2.5 pb-1 sm:hidden shrink-0">
           <div className="w-10 h-1 rounded-full bg-zinc-700" />
@@ -110,7 +110,13 @@ export function HowItWorksModal({ onClose }: HowItWorksModalProps) {
         </div>
 
         {/* Puntos clave */}
-        <div className="p-5 space-y-2.5 overflow-y-auto">
+        <div
+          className="px-5 pt-5 space-y-2.5 overflow-y-auto"
+          style={{
+            paddingBottom:
+              'calc(env(safe-area-inset-bottom, 0px) + var(--safe-bottom-fallback, 0px) + 0.75rem)',
+          }}
+        >
           {RULES.map(({ icon: Icon, iconBoxClass, title, description }) => (
             <div
               key={title}
@@ -130,7 +136,7 @@ export function HowItWorksModal({ onClose }: HowItWorksModalProps) {
             </div>
           ))}
 
-          <div className="pt-2 pb-[max(0.25rem,env(safe-area-inset-bottom))]">
+          <div className="pt-2 pb-1">
             <button
               type="button"
               onClick={onClose}

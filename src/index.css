@@ -1,5 +1,10 @@
 @import "tailwindcss";
 
+:root {
+  --safe-top-fallback: 0px;
+  --safe-bottom-fallback: 0px;
+}
+
 @layer base {
   html {
     color-scheme: dark;

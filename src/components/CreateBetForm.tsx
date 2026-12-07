@@ -188,7 +188,13 @@ export function CreateBetForm({
 
   if (!hasSpunThisWeek) {
     return (
-      <section className="space-y-4 pb-[calc(env(safe-area-inset-bottom,0px)+1.5rem)]">
+      <section
+      className="space-y-4"
+      style={{
+        paddingBottom:
+          'calc(env(safe-area-inset-bottom, 0px) + var(--safe-bottom-fallback, 0px) + 1.5rem)',
+      }}
+    >
         <div>
           <h2 className="text-sm font-semibold uppercase tracking-wider text-zinc-400">
             Nueva apuesta
@@ -207,7 +213,13 @@ export function CreateBetForm({
   }
 
   return (
-    <section className="space-y-4 pb-[calc(env(safe-area-inset-bottom,0px)+1.5rem)]">
+    <section
+      className="space-y-4"
+      style={{
+        paddingBottom:
+          'calc(env(safe-area-inset-bottom, 0px) + var(--safe-bottom-fallback, 0px) + 1.5rem)',
+      }}
+    >
       {/* Cabecera + indicador discreto anti-spam */}
       <div className="flex items-start justify-between gap-3">
         <div>

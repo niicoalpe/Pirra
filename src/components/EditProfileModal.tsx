@@ -206,7 +206,11 @@ export function EditProfileModal({
 
         <form
           onSubmit={(e) => void handleSubmit(e)}
-          className="px-5 pt-5 pb-[calc(env(safe-area-inset-bottom,0px)+1.5rem)] space-y-5"
+          className="px-5 pt-5 space-y-5"
+          style={{
+            paddingBottom:
+              'calc(env(safe-area-inset-bottom, 0px) + var(--safe-bottom-fallback, 0px) + 0.75rem)',
+          }}
         >
           {/* Vista previa + botones de foto */}
           <div className="rounded-2xl bg-zinc-950/80 border border-zinc-800/90 p-3.5 space-y-3">
@@ -355,7 +359,7 @@ export function EditProfileModal({
           )}
 
           {/* Botones de acción */}
-          <div className="flex items-center gap-2 pt-1">
+          <div className="flex items-center gap-2 pt-1 pb-2">
             <button
               type="button"
               onClick={onClose}

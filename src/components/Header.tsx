@@ -130,7 +130,13 @@ export function Header({
   }
 
   return (
-    <header className="pirra-top-header sticky top-0 z-20 bg-[#09090b] bg-none shadow-none backdrop-blur-none border-b border-zinc-800 px-4 pt-[max(env(safe-area-inset-top,0px),0.75rem)] pb-3 flex items-center justify-between gap-2">
+    <header
+      className="pirra-top-header sticky top-0 z-20 bg-[#09090b] bg-none shadow-none backdrop-blur-none border-b border-zinc-800 px-4 pb-3 flex items-center justify-between gap-2"
+      style={{
+        paddingTop:
+          'calc(env(safe-area-inset-top, 0px) + var(--safe-top-fallback, 0px) + 0.75rem)',
+      }}
+    >
       {/* Izquierda: Logo + selector de grupo */}
       <div className="relative min-w-0" ref={menuRef}>
         <button

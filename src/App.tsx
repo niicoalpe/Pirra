@@ -296,7 +296,13 @@ export function App() {
         />
 
         {/* Contenido principal */}
-        <main className="flex-1 px-4 pt-4 pb-28 space-y-4">
+        <main
+          className="flex-1 px-4 pt-4 space-y-4"
+          style={{
+            paddingBottom:
+              'calc(env(safe-area-inset-bottom, 0px) + var(--safe-bottom-fallback, 0px) + 7rem)',
+          }}
+        >
           {activeTab === 'apuestas' && (
             <BetsFeed
               bets={bets}
@@ -361,7 +367,11 @@ export function App() {
         {/* Barra de navegación inferior fija */}
         <nav
           aria-label="Navegación principal"
-          className="fixed bottom-0 inset-x-0 mx-auto w-full max-w-md z-30 bg-zinc-950/90 backdrop-blur-xl border-t border-zinc-800/80 px-6 pt-2 pb-[max(env(safe-area-inset-bottom,0px),0.75rem)]"
+          className="fixed bottom-0 inset-x-0 mx-auto w-full max-w-md z-30 bg-zinc-950/90 backdrop-blur-xl border-t border-zinc-800/80 px-6 pt-2"
+          style={{
+            paddingBottom:
+              'calc(env(safe-area-inset-bottom, 0px) + var(--safe-bottom-fallback, 0px) + 0.75rem)',
+          }}
         >
           <div className="grid grid-cols-3 items-center">
             <button

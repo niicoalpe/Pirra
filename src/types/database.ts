@@ -114,6 +114,8 @@ export type Database = {
           status: BetStatus
           winner_option: BetOption | null
           proof_image_url: string | null
+          resolved_by?: string | null
+          expiry_notified_at?: string | null
           created_at: string
         }
         Insert: {
@@ -129,6 +131,8 @@ export type Database = {
           status?: BetStatus
           winner_option?: BetOption | null
           proof_image_url?: string | null
+          resolved_by?: string | null
+          expiry_notified_at?: string | null
           created_at?: string
         }
         Update: {
@@ -144,6 +148,8 @@ export type Database = {
           status?: BetStatus
           winner_option?: BetOption | null
           proof_image_url?: string | null
+          resolved_by?: string | null
+          expiry_notified_at?: string | null
           created_at?: string
         }
         Relationships: [

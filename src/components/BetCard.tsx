@@ -68,12 +68,14 @@ export function BetCard({
     creatorNickname,
     creatorAvatarEmoji,
     creatorAvatarUrl,
+    resolverNickname,
+    allMembersVoted,
     wagers,
     myWager,
     participantCount,
     reactions,
   } = item
-  const [showResolvedWagers, setShowResolvedWagers] = useState(false)
+  const [showResolvedWagers, setShowResolvedWagers] = useState(true)
   const [waCopied, setWaCopied] = useState(false)
 
   const handleShareActiveBet = async () => {
@@ -95,7 +97,8 @@ export function BetCard({
     !isResolved &&
     (bet.creator_id === currentUserId ||
       bet.status === 'closed' ||
-      countdown.expired)
+      countdown.expired ||
+      allMembersVoted)
 
   useEffect(() => {
     if (isResolved && resolutionStatus === 'won') {
@@ -185,6 +188,11 @@ export function BetCard({
                   · {formatRelativeDate(bet.created_at)}
                 </span>
               </p>
+              {resolverNickname && (
+                <p className="text-[11px] font-semibold text-lime-400/90 truncate mt-0.5">
+                  Resuelta por @{resolverNickname.replace(/^@+/, '')}
+                </p>
+              )}
             </div>
           </div>
 
@@ -364,9 +372,13 @@ export function BetCard({
 
           {showResolvedWagers && wagers.length > 0 && (
             <div className="space-y-1.5 pt-1">
+              <p className="text-[10px] font-bold uppercase tracking-wider text-zinc-500">
+                Qué han elegido tus amigos ({wagers.length})
+              </p>
               {wagers.map((w) => {
                 const isWinner = w.chosen_option === bet.winner_option
                 const isMe = w.user_id === currentUserId
+                const isTopBettor = topWagerId === w.id
                 return (
                   <div
                     key={w.id}
@@ -391,19 +403,27 @@ export function BetCard({
                           </span>
                         )}
                       </span>
+                      {isTopBettor && (
+                        <span className="inline-flex items-center gap-0.5 text-[10px] font-black text-amber-300 bg-amber-400/15 border border-amber-400/35 px-1.5 py-0.5 rounded-md shrink-0">
+                          🐋 Top
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
                       <span
                         className={`text-[10px] font-bold px-1.5 py-0.5 rounded-md truncate max-w-[115px] ${
                           w.chosen_option === 'A'
                             ? 'bg-lime-400/15 text-lime-300'
                             : 'bg-rose-500/15 text-rose-300'
                         }`}
+                        title={getOptionLabel(bet, w.chosen_option)}
                       >
                         {w.chosen_option} · {getOptionLabel(bet, w.chosen_option)}
                       </span>
+                      <span className="font-bold tabular-nums text-zinc-300 shrink-0">
+                        {w.amount.toLocaleString('es-ES')} 🪙
+                      </span>
                     </div>
-                    <span className="font-bold tabular-nums text-zinc-300 shrink-0">
-                      {w.amount.toLocaleString('es-ES')} 🪙
-                    </span>
                   </div>
                 )
               })}
@@ -719,10 +739,10 @@ export function BetCard({
             </div>
           )}
 
-          {/* Lista de amigos con su elección y cantidad */}
+          {/* Lista de participantes con voto oculto hasta que se resuelva */}
           <div className="space-y-1.5 pt-2 border-t border-zinc-800/70">
             <p className="text-[10px] font-bold uppercase tracking-wider text-zinc-500">
-              Qué han elegido tus amigos ({wagers.length})
+              QUIÉN HA EMPIRRADO ({wagers.length})
             </p>
             <div className="space-y-1.5 max-h-48 overflow-y-auto pr-0.5">
               {wagers.map((w) => {
@@ -759,21 +779,9 @@ export function BetCard({
                       )}
                     </div>
 
-                    <div className="flex items-center gap-2 shrink-0">
-                      <span
-                        className={`text-[10px] font-bold px-2 py-0.5 rounded-md max-w-[115px] truncate ${
-                          w.chosen_option === 'A'
-                            ? 'bg-lime-400/15 text-lime-300'
-                            : 'bg-rose-500/15 text-rose-300'
-                        }`}
-                        title={getOptionLabel(bet, w.chosen_option)}
-                      >
-                        {w.chosen_option} · {getOptionLabel(bet, w.chosen_option)}
-                      </span>
-                      <span className="font-extrabold tabular-nums text-zinc-100">
-                        {w.amount.toLocaleString('es-ES')} 🪙
-                      </span>
-                    </div>
+                    <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-zinc-400 bg-zinc-900/90 border border-zinc-800 px-2 py-0.5 rounded-md shrink-0">
+                      🔒 Voto oculto
+                    </span>
                   </div>
                 )
               })}

@@ -121,7 +121,13 @@ export function EmpirrarModal({
         </div>
 
         {!hasSpunThisWeek ? (
-          <div className="px-5 pt-4 pb-[calc(env(safe-area-inset-bottom,0px)+1.5rem)]">
+          <div
+            className="px-5 pt-4"
+            style={{
+              paddingBottom:
+                'calc(env(safe-area-inset-bottom, 0px) + var(--safe-bottom-fallback, 0px) + 0.75rem)',
+            }}
+          >
             <RouletteGateCard
               compact
               description="Antes de empirrar esta semana, gira la ruleta para descubrir quién elige el castigo."
@@ -134,7 +140,11 @@ export function EmpirrarModal({
         ) : (
         <form
           onSubmit={(e) => void handleSubmit(e)}
-          className="px-5 pt-4 pb-[calc(env(safe-area-inset-bottom,0px)+1.5rem)] space-y-5"
+          className="px-5 pt-4 space-y-5"
+          style={{
+            paddingBottom:
+              'calc(env(safe-area-inset-bottom, 0px) + var(--safe-bottom-fallback, 0px) + 0.75rem)',
+          }}
         >
           {/* Selector de Opción A o B */}
           <div className="space-y-2">

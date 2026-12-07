@@ -4,22 +4,8 @@
     <meta charset="UTF-8" />
     <meta
       name="viewport"
-      content="width=device-width, initial-scale=1.0, maximum-scale=1.0"
+      content="width=device-width, initial-scale=1.0, viewport-fit=cover"
     />
-    <script>
-      (function () {
-        var ua = navigator.userAgent || '';
-        var isIOS =
-          /iPad|iPhone|iPod/.test(ua) ||
-          (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
-        if (isIOS) {
-          var vp = document.querySelector('meta[name="viewport"]');
-          if (vp && vp.content.indexOf('viewport-fit=cover') === -1) {
-            vp.content += ', viewport-fit=cover';
-          }
-        }
-      })();
-    </script>
     <title>Pirra — Apuestas sociales entre colegas</title>
     <meta
       name="description"

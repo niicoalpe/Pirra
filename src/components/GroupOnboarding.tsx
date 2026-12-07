@@ -354,7 +354,15 @@ export function GroupOnboarding({
   }
 
   return (
-    <div className="min-h-dvh bg-[#09090b] text-zinc-100 flex items-center justify-center px-4 pt-[max(2rem,env(safe-area-inset-top))] pb-8">
+    <div
+      className="min-h-dvh bg-[#09090b] text-zinc-100 flex items-center justify-center px-4"
+      style={{
+        paddingTop:
+          'calc(env(safe-area-inset-top, 0px) + var(--safe-top-fallback, 0px) + 1.5rem)',
+        paddingBottom:
+          'calc(env(safe-area-inset-bottom, 0px) + var(--safe-bottom-fallback, 0px) + 2rem)',
+      }}
+    >
       {card}
     </div>
   )

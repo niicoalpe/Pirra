@@ -708,7 +708,13 @@ export function PunishmentRouletteModal({
           </div>
         </div>
 
-        <div className="px-5 pt-5 pb-[calc(env(safe-area-inset-bottom,0px)+1.5rem)] space-y-5">
+        <div
+          className="px-5 pt-5 space-y-5"
+          style={{
+            paddingBottom:
+              'calc(env(safe-area-inset-bottom, 0px) + var(--safe-bottom-fallback, 0px) + 0.75rem)',
+          }}
+        >
           {/* Escenario de la ruleta */}
           <div className="rounded-2xl bg-zinc-950 border border-zinc-800/90 p-4 flex flex-col items-center relative overflow-hidden">
             {/* Ticker superior en vivo */}
@@ -1189,7 +1195,13 @@ export function PunishmentRouletteModal({
             }
           }}
         >
-          <div className="w-full max-w-sm max-h-[85dvh] overflow-y-auto rounded-3xl bg-zinc-900 border border-zinc-700/90 px-5 pt-5 pb-[calc(env(safe-area-inset-bottom,0px)+1.5rem)] space-y-4 shadow-2xl shadow-black/90">
+          <div
+            className="w-full max-w-sm max-h-[85dvh] overflow-y-auto rounded-3xl bg-zinc-900 border border-zinc-700/90 px-5 pt-5 space-y-4 shadow-2xl shadow-black/90"
+            style={{
+              paddingBottom:
+                'calc(env(safe-area-inset-bottom, 0px) + var(--safe-bottom-fallback, 0px) + 0.75rem)',
+            }}
+          >
             <div className="flex items-start gap-3">
               <span className="inline-flex items-center justify-center w-9 h-9 rounded-xl bg-lime-400/15 border border-lime-400/30 text-lime-400 shrink-0 mt-0.5">
                 <Users className="w-4 h-4" />

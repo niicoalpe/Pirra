@@ -31,6 +31,9 @@ export interface EnrichedBet {
   creatorNickname: string
   creatorAvatarEmoji: string | null
   creatorAvatarUrl: string | null
+  resolverNickname: string | null
+  groupMemberCount: number
+  allMembersVoted: boolean
   wagers: WagerWithMember[]
   myWager: WagerWithMember | null
   participantCount: number
@@ -139,19 +142,32 @@ async function queryGroupBets(
     }
   }
 
+  const groupMemberCount = members.length
+
   return rawBets.map((bet) => {
     const betWagers = wagersByBetId.get(bet.id) ?? []
     const myWager = betWagers.find((w) => w.user_id === userId) ?? null
     const rpcCount = participantCountByBetId.get(bet.id) ?? 0
     const participantCount = Math.max(rpcCount, betWagers.length)
 
+    const wagerUserIds = new Set(betWagers.map((w) => w.user_id))
+    const allMembersVoted =
+      groupMemberCount > 0 &&
+      members.every((m) => wagerUserIds.has(m.user_id))
+
     const creatorMember = memberByUserId.get(bet.creator_id)
+    const resolverNickname = bet.resolved_by
+      ? (memberByUserId.get(bet.resolved_by)?.nickname ?? 'Colega')
+      : null
 
     return {
       bet,
       creatorNickname: creatorMember?.nickname ?? 'Pirra',
       creatorAvatarEmoji: creatorMember?.avatar_emoji ?? null,
       creatorAvatarUrl: creatorMember?.avatar_url ?? null,
+      resolverNickname,
+      groupMemberCount,
+      allMembersVoted,
       wagers: betWagers,
       myWager,
       participantCount,
@@ -281,6 +297,16 @@ export function useGroupBets(
         },
         scheduleRealtimeRefresh
       )
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'group_members',
+          filter: `group_id=eq.${groupId}`,
+        },
+        scheduleRealtimeRefresh
+      )
       .subscribe()
 
     return () => {
@@ -326,38 +352,44 @@ export function useGroupBets(
       }
 
       const cachedBet = betsRef.current.find((item) => item.bet.id === betId)
-      let targetGroupId = cachedBet?.bet.group_id ?? groupId
-      let betTitle = cachedBet?.bet.title?.trim() ?? ''
-      let actorNickname =
-        currentMemberNickname?.trim() ||
-        cachedBet?.myWager?.nickname?.trim() ||
-        (userId && cachedBet?.bet.creator_id === userId
-          ? cachedBet.creatorNickname.trim()
-          : '')
-
-      let notified = false
-      if (targetGroupId && actorNickname && betTitle) {
-        notifyGroupPush({
-          group_id: targetGroupId,
-          title: 'Pirra',
-          body: `🔥 ${actorNickname} se ha empirrado en "${betTitle}"`,
-          url: '/',
-        })
-        notified = true
-      }
 
       await refetch()
 
-      if (!notified) {
-        const refreshedBet = betsRef.current.find(
-          (item) => item.bet.id === betId
-        )
-        targetGroupId = refreshedBet?.bet.group_id ?? targetGroupId
-        betTitle = refreshedBet?.bet.title?.trim() || betTitle
-        actorNickname =
-          actorNickname || refreshedBet?.myWager?.nickname?.trim() || 'Un colega'
+      const refreshedBet = betsRef.current.find(
+        (item) => item.bet.id === betId
+      )
+      const targetGroupId =
+        refreshedBet?.bet.group_id ?? cachedBet?.bet.group_id ?? groupId
+      const betTitle =
+        refreshedBet?.bet.title?.trim() || cachedBet?.bet.title?.trim() || ''
+      const actorNickname =
+        currentMemberNickname?.trim() ||
+        refreshedBet?.myWager?.nickname?.trim() ||
+        cachedBet?.myWager?.nickname?.trim() ||
+        (userId && cachedBet?.bet.creator_id === userId
+          ? cachedBet.creatorNickname.trim()
+          : '') ||
+        'Un colega'
 
-        if (targetGroupId && betTitle) {
+      if (targetGroupId && betTitle) {
+        const everyoneVoted =
+          refreshedBet !== undefined
+            ? refreshedBet.groupMemberCount >= 2 && refreshedBet.allMembersVoted
+            : Boolean(
+                cachedBet &&
+                  cachedBet.groupMemberCount >= 2 &&
+                  cachedBet.participantCount + (cachedBet.myWager ? 0 : 1) >=
+                    cachedBet.groupMemberCount
+              )
+
+        if (everyoneVoted) {
+          notifyGroupPush({
+            group_id: targetGroupId,
+            title: 'Pirra',
+            body: `⏰ Ya habéis apostado todos en "${betTitle}". En cuanto pase, ¡entra y resuélvela!`,
+            url: '/',
+          })
+        } else {
           notifyGroupPush({
             group_id: targetGroupId,
             title: 'Pirra',
@@ -414,16 +446,18 @@ export function useGroupBets(
       winnerOption: BetOption,
       proofFile?: File | null
     ): Promise<Bet> => {
+      const cachedBet = betsRef.current.find((item) => item.bet.id === betId)
+      const effectiveGroupId = cachedBet?.bet.group_id ?? groupId
       let uploadedPath: string | null = null
       let proofUrl: string | null = null
 
       if (proofFile) {
-        if (!groupId) {
+        if (!effectiveGroupId) {
           throw new Error('No hay ningún grupo activo seleccionado')
         }
         const compressed = await compressProofImage(proofFile, 1080, 0.82)
         const suffix = Math.random().toString(36).slice(2, 8)
-        uploadedPath = `${groupId}/${betId}/${Date.now()}-${suffix}.${compressed.extension}`
+        uploadedPath = `${effectiveGroupId}/${betId}/${Date.now()}-${suffix}.${compressed.extension}`
 
         const { error: uploadError } = await supabase.storage
           .from('bet-proofs')
@@ -463,20 +497,33 @@ export function useGroupBets(
       }
 
       const resolvedBet = data as Bet
-      const winningLabel =
-        winnerOption === 'A' ? resolvedBet.option_a : resolvedBet.option_b
+
+      await refetch()
+
+      const refreshedBet = betsRef.current.find(
+        (item) => item.bet.id === betId
+      )
+      const rawResolverNickname =
+        currentMemberNickname?.trim() ||
+        refreshedBet?.resolverNickname?.trim() ||
+        cachedBet?.myWager?.nickname?.trim() ||
+        (userId && cachedBet?.bet.creator_id === userId
+          ? cachedBet.creatorNickname.trim()
+          : '') ||
+        'Colega'
+      const cleanResolverNickname =
+        rawResolverNickname.replace(/^@+/, '').trim() || 'Colega'
 
       notifyGroupPush({
         group_id: resolvedBet.group_id,
         title: '⚖️ ¡Apuesta resuelta!',
-        body: `${resolvedBet.title} — Ganó: ${winningLabel}`,
+        body: `🏁 @${cleanResolverNickname} ha resuelto "${resolvedBet.title.trim()}". ¡Entra a ver qué votó cada uno y quién ganó!`,
         url: '/?tab=resueltas',
       })
 
-      await refetch()
       return resolvedBet
     },
-    [groupId, refetch]
+    [currentMemberNickname, groupId, refetch, userId]
   )
 
   const toggleReaction = useCallback(

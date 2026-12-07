@@ -28,7 +28,7 @@ export function IosInstallModal({ onClose }: IosInstallModalProps) {
         }
       }}
     >
-      <div className="w-full max-w-md rounded-t-3xl sm:rounded-3xl bg-zinc-900 border-t sm:border border-zinc-800 shadow-2xl shadow-black/80 overflow-hidden animate-in fade-in slide-in-from-bottom-4 duration-200">
+      <div className="w-full max-w-md rounded-t-3xl sm:rounded-3xl bg-zinc-900 border-t sm:border border-zinc-800 shadow-2xl shadow-black/80 animate-in fade-in slide-in-from-bottom-4 duration-200">
         {/* Handle visual móvil */}
         <div className="flex justify-center pt-2.5 pb-1 sm:hidden">
           <div className="w-10 h-1 rounded-full bg-zinc-700" />
@@ -64,7 +64,13 @@ export function IosInstallModal({ onClose }: IosInstallModalProps) {
         </div>
 
         {/* Pasos visuales */}
-        <div className="p-5 space-y-3">
+        <div
+          className="px-5 pt-5 space-y-3"
+          style={{
+            paddingBottom:
+              'calc(env(safe-area-inset-bottom, 0px) + var(--safe-bottom-fallback, 0px) + 0.75rem)',
+          }}
+        >
           <div className="rounded-2xl bg-zinc-950/80 border border-zinc-800/90 p-3.5 flex items-center gap-3">
             <div className="w-9 h-9 rounded-xl bg-sky-500/15 border border-sky-400/30 text-sky-400 flex items-center justify-center shrink-0">
               <Share className="w-4 h-4" />
@@ -89,7 +95,7 @@ export function IosInstallModal({ onClose }: IosInstallModalProps) {
             </p>
           </div>
 
-          <div className="pt-2 pb-[max(0.25rem,env(safe-area-inset-bottom))]">
+          <div className="pt-2 pb-1">
             <button
               type="button"
               onClick={onClose}

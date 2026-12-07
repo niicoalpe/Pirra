@@ -109,7 +109,7 @@ export function ResolveBetModal({
         }
       }}
     >
-      <div className="w-full max-w-md rounded-t-3xl sm:rounded-3xl bg-zinc-900 border-t sm:border border-zinc-800 shadow-2xl shadow-black/80 overflow-hidden animate-in fade-in slide-in-from-bottom-4 duration-200 max-h-[85dvh] flex flex-col">
+      <div className="w-full max-w-md rounded-t-3xl sm:rounded-3xl bg-zinc-900 border-t sm:border border-zinc-800 shadow-2xl shadow-black/80 animate-in fade-in slide-in-from-bottom-4 duration-200 max-h-[85dvh] flex flex-col">
         {/* Handle visual móvil */}
         <div className="flex justify-center pt-2.5 pb-1 sm:hidden shrink-0">
           <div className="w-10 h-1 rounded-full bg-zinc-700" />
@@ -147,7 +147,11 @@ export function ResolveBetModal({
 
         <form
           onSubmit={(e) => void handleSubmit(e)}
-          className="px-5 pt-4 pb-[calc(env(safe-area-inset-bottom,0px)+1.5rem)] space-y-5 overflow-y-auto"
+          className="px-5 pt-4 space-y-5 overflow-y-auto"
+          style={{
+            paddingBottom:
+              'calc(env(safe-area-inset-bottom, 0px) + var(--safe-bottom-fallback, 0px) + 0.75rem)',
+          }}
         >
           {/* Selector de Opción Ganadora */}
           <div className="space-y-2">
