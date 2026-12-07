@@ -20,6 +20,14 @@ export function isIosDevice(): boolean {
   return isClassicIos || isIpadOs
 }
 
+export function isAndroidDevice(): boolean {
+  if (typeof navigator === 'undefined') {
+    return false
+  }
+
+  return /android/i.test(navigator.userAgent || '')
+}
+
 export function isStandaloneMode(): boolean {
   if (typeof window === 'undefined') {
     return false

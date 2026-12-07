@@ -281,7 +281,8 @@ Deno.serve(async (req: Request): Promise<Response> => {
             auth: sub.auth,
           },
         },
-        notificationPayload
+        notificationPayload,
+        { urgency: 'high', TTL: 86400 }
       )
     )
   )

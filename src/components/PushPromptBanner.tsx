@@ -3,6 +3,7 @@ import { Bell, Loader2, X } from 'lucide-react'
 import {
   type PushPromptState,
   getPushPromptState,
+  isAndroidDevice,
   subscribeUserToPush,
 } from '../lib/pushNotifications'
 import { errorMessage as toErrorMessage } from '../lib/errors'
@@ -17,6 +18,7 @@ export function PushPromptBanner({ userId }: PushPromptBannerProps) {
   const [state, setState] = useState<PushPromptState | 'checking'>('checking')
   const [subscribing, setSubscribing] = useState(false)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
+  const [showAndroidTip, setShowAndroidTip] = useState(false)
   const [dismissed, setDismissed] = useState<boolean>(() => {
     try {
       return sessionStorage.getItem(DISMISS_STORAGE_KEY) === '1'
@@ -55,6 +57,9 @@ export function PushPromptBanner({ userId }: PushPromptBannerProps) {
     try {
       await subscribeUserToPush(userId)
       setState('subscribed')
+      if (isAndroidDevice()) {
+        setShowAndroidTip(true)
+      }
     } catch (err) {
       const message =
         toErrorMessage(err, 'No se pudieron activar los avisos.')
@@ -65,6 +70,23 @@ export function PushPromptBanner({ userId }: PushPromptBannerProps) {
     } finally {
       setSubscribing(false)
     }
+  }
+
+  if (showAndroidTip) {
+    return (
+      <div className="rounded-xl bg-zinc-900/80 border border-lime-400/30 px-3 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+        <p className="text-[11px] leading-snug text-zinc-200">
+          ✅ Avisos activados. Si en Android no te saltan en pantalla como WhatsApp, mantén pulsada una notificación de Pirra &gt; Más ajustes &gt; Notificaciones flotantes.
+        </p>
+        <button
+          type="button"
+          onClick={() => setShowAndroidTip(false)}
+          className="self-end sm:self-center shrink-0 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 font-semibold text-xs px-2.5 py-1 transition-colors"
+        >
+          Entendido
+        </button>
+      </div>
+    )
   }
 
   if (dismissed || state === 'checking' || state === 'unsupported' || state === 'subscribed') {

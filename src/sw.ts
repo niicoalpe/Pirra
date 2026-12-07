@@ -57,10 +57,16 @@ self.addEventListener('push', (event: PushEvent) => {
     payload.body?.trim() || 'Tienes novedades en tu grupo de apuestas'
   const targetUrl = sanitizeRelativePushUrl(payload.url)
 
-  const options: NotificationOptions = {
+  const options: NotificationOptions & {
+    renotify?: boolean
+    vibrate?: number[]
+  } = {
     body,
     icon: '/pwa-192x192.png',
     badge: '/notification-badge.png',
+    tag: 'pirra-push',
+    renotify: true,
+    vibrate: [200, 100, 200],
     data: { url: targetUrl },
   }
 
