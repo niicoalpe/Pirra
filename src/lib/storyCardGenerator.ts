@@ -331,7 +331,7 @@ function drawStoryFooterWatermark(ctx: CanvasRenderingContext2D) {
   ctx.fillStyle = '#71717a'
   ctx.font = `600 22px ${FONT_FAMILY}`
   ctx.fillText(
-    'Empirra con tu grupo · Apuestas entre amigos',
+    'Empírrate con tu grupo · Apuestas entre amigos',
     STORY_WIDTH / 2,
     1846
   )

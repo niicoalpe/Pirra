@@ -57,8 +57,8 @@ export function EmpirrarModal({
     if (!hasSpunThisWeek) {
       setError(
         isTrip
-          ? 'Tira la ruleta del viaje antes de empirrar.'
-          : 'Tira la ruleta semanal antes de empirrar.'
+          ? 'Tira la ruleta del viaje antes de empirrarte.'
+          : 'Tira la ruleta semanal antes de empirrarte.'
       )
       return
     }
@@ -139,8 +139,8 @@ export function EmpirrarModal({
               isTrip={isTrip}
               description={
                 isTrip
-                  ? 'Antes de empirrar en este viaje, gira la ruleta del viaje para descubrir quién elige el castigo.'
-                  : 'Antes de empirrar esta semana, gira la ruleta para descubrir quién elige el castigo.'
+                  ? 'Antes de empirrarte en este viaje, gira la ruleta del viaje para descubrir quién elige el castigo.'
+                  : 'Antes de empirrarte esta semana, gira la ruleta para descubrir quién elige el castigo.'
               }
               onOpenRoulette={() => {
                 onClose()
@@ -242,7 +242,7 @@ export function EmpirrarModal({
               <div className="rounded-2xl bg-rose-500/10 border border-rose-500/25 px-3.5 py-3 text-xs text-rose-300 flex items-center gap-2">
                 <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
                 <span>
-                  Te has quedado a 0 🪙. Necesitas monedas para poder empirrar.
+                  Te has quedado a 0 🪙. Necesitas monedas para poder empirrarte.
                 </span>
               </div>
             ) : (
@@ -334,11 +334,11 @@ export function EmpirrarModal({
             {submitting ? (
               <>
                 <Loader2 className="w-4 h-4 animate-spin" />
-                <span>Empirrando...</span>
+                <span>Empirrándote...</span>
               </>
             ) : (
               <span>
-                Empirra {amount.toLocaleString('es-ES')} 🪙
+                Empírrate {amount.toLocaleString('es-ES')} 🪙
               </span>
             )}
           </button>

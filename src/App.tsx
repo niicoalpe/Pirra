@@ -176,8 +176,8 @@ export function App() {
       if (!hasSpunThisWeek) {
         throw new Error(
           isActiveGroupTrip
-            ? 'Tira la ruleta del viaje antes de empirrar.'
-            : 'Tira la ruleta semanal antes de empirrar.'
+            ? 'Tira la ruleta del viaje antes de empirrarte.'
+            : 'Tira la ruleta semanal antes de empirrarte.'
         )
       }
       return placeWager(betId, option, amount)

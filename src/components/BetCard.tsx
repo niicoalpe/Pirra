@@ -582,7 +582,7 @@ export function BetCard({
               <div className="inline-flex items-center gap-1.5 rounded-full bg-zinc-900/95 border border-zinc-700/90 px-3 py-1.5 shadow-lg">
                 <Lock className="w-3.5 h-3.5 text-lime-400 shrink-0" />
                 <span className="text-xs font-bold text-zinc-100">
-                  Empirra para ver qué han elegido tus amigos
+                  Empírrate para ver qué han elegido tus amigos
                 </span>
               </div>
             </div>
@@ -605,7 +605,7 @@ export function BetCard({
                 className="inline-flex items-center gap-1.5 rounded-xl bg-lime-400 hover:bg-lime-300 active:scale-[0.98] text-zinc-950 font-black text-xs px-4 py-2.5 transition-all shadow-[0_2px_10px_rgba(163,230,53,0.18)]"
               >
                 <Flame className="w-3.5 h-3.5" />
-                <span>Empirrar</span>
+                <span>Empírrate</span>
               </button>
             ) : (
               <span className="text-xs font-semibold text-zinc-500">
@@ -742,7 +742,7 @@ export function BetCard({
           {/* Lista de participantes con voto oculto hasta que se resuelva */}
           <div className="space-y-1.5 pt-2 border-t border-zinc-800/70">
             <p className="text-[10px] font-bold uppercase tracking-wider text-zinc-500">
-              QUIÉN HA EMPIRRADO ({wagers.length})
+              QUIÉN SE HA EMPIRRADO ({wagers.length})
             </p>
             <div className="space-y-1.5 max-h-48 overflow-y-auto pr-0.5">
               {wagers.map((w) => {

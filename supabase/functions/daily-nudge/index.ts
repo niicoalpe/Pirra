@@ -48,7 +48,7 @@ const DAILY_NUDGE_COPYS: readonly string[] = [
   '⚡ Un minutito en Pirra y dejas el grupo calentito para toda la tarde',
   '🏆 El trono del grupo no se defiende solo. Entra a ver cómo van las apuestas',
   '🍻 Menos hablar por WhatsApp y más jugarse las monedas en Pirra',
-  '🎯 ¿Hoy vienes de vidente o sigues en el fondo de la tabla? ¡Empirra!',
+  '🎯 ¿Hoy vienes de vidente o sigues en el fondo de la tabla? ¡Empírrate!',
 ]
 
 const HTTPS_ENDPOINT_REGEX = /^https:\/\/[^\s"'<>]{8,2000}$/i
