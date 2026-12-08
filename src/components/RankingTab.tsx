@@ -18,7 +18,10 @@ import {
 import { useNow } from '../hooks/useGroupBets'
 import {
   formatCountdown,
+  formatTripRemainingCountdown,
   getCurrentWeekSundayLimit,
+  isTripGroup,
+  isTripGroupEnded,
 } from '../lib/betUtils'
 import { useRouletteSpunThisWeek } from '../lib/rouletteStorage'
 import {
@@ -28,6 +31,7 @@ import {
 import type { Group, GroupMember, WeeklyHistory } from '../types/database'
 import { MemberAvatar } from './MemberAvatar'
 import { ShareCardButton } from './ShareCardButton'
+import { TripEndedBanner } from './TripEndedBanner'
 import { errorMessage } from '../lib/errors'
 
 const RESCUE_COOLDOWN_MS = 24 * 60 * 60 * 1000
@@ -37,6 +41,7 @@ interface RankingTabProps {
   currentMember: GroupMember
   members: GroupMember[]
   history: WeeklyHistory[]
+  unresolvedBetsCount?: number
   loading: boolean
   refreshing: boolean
   error: string | null
@@ -48,6 +53,7 @@ interface RankingTabProps {
   stakeChooserNickname?: string | null
   stakeLocked?: boolean
   onOpenRoulette?: () => void
+  onGoToActiveBets?: () => void
 }
 
 function formatCooldownRemaining(remainingMs: number): string {
@@ -73,6 +79,7 @@ export function RankingTab({
   currentMember,
   members,
   history,
+  unresolvedBetsCount = 0,
   loading,
   refreshing,
   error,
@@ -84,8 +91,11 @@ export function RankingTab({
   stakeChooserNickname,
   stakeLocked,
   onOpenRoulette,
+  onGoToActiveBets,
 }: RankingTabProps) {
   const nowMs = useNow(1000)
+  const isTrip = isTripGroup(group)
+  const tripEnded = isTripGroupEnded(group, nowMs)
 
   const [editingStake, setEditingStake] = useState(false)
   const [stakeDraft, setStakeDraft] = useState(group.weekly_stake)
@@ -110,6 +120,11 @@ export function RankingTab({
     const sundayLimit = getCurrentWeekSundayLimit(nowMs)
     return formatCountdown(sundayLimit.toISOString(), nowMs)
   }, [nowMs])
+
+  const tripCountdown = useMemo(() => {
+    if (!isTrip || !group.trip_ends_at) return null
+    return formatTripRemainingCountdown(group.trip_ends_at, nowMs)
+  }, [isTrip, group.trip_ends_at, nowMs])
 
   const effectiveCurrentMember = useMemo(
     () =>
@@ -148,7 +163,8 @@ export function RankingTab({
   const { hasSpunThisWeek } = useRouletteSpunThisWeek(
     group.id,
     group.current_week_start,
-    currentMember.user_id
+    currentMember.user_id,
+    group.mode
   )
   const isStakeLocked = stakeLocked ?? Boolean(group.stake_locked)
   const canCurrentUserEditStake = Boolean(
@@ -173,7 +189,11 @@ export function RankingTab({
   const handleSaveStake = async () => {
     const trimmed = stakeDraft.trim()
     if (!trimmed) {
-      setStakeError('El pacto semanal no puede estar vacío')
+      setStakeError(
+        isTrip
+          ? 'El pacto del viaje no puede estar vacío'
+          : 'El pacto semanal no puede estar vacío'
+      )
       return
     }
     if (trimmed.length > 100) {
@@ -189,7 +209,12 @@ export function RankingTab({
       setEditingStake(false)
     } catch (err) {
       setStakeError(
-        errorMessage(err, 'No se pudo actualizar el pacto semanal')
+        errorMessage(
+          err,
+          isTrip
+            ? 'No se pudo actualizar el pacto del viaje'
+            : 'No se pudo actualizar el pacto semanal'
+        )
       )
     } finally {
       setSavingStake(false)
@@ -231,14 +256,37 @@ export function RankingTab({
     }, 2500)
   }
 
+  const activeCountdown = tripCountdown ?? sundayCountdown
+  const countdownText = tripCountdown
+    ? tripCountdown.label
+    : sundayCountdown.expired
+      ? 'Cierre semanal'
+      : `Cierra en ${sundayCountdown.label}`
+
   return (
     <section className="space-y-4">
-      {/* Cabecera: título + cuenta atrás semanal */}
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
+      {/* Banner destacado cuando el viaje ha terminado */}
+      {tripEnded && (
+        <TripEndedBanner
+          group={group}
+          members={members}
+          loadingMembers={loading}
+          unresolvedBetsCount={unresolvedBetsCount}
+          onGoToUnresolved={onGoToActiveBets}
+        />
+      )}
+
+      {/* Cabecera: título + cuenta atrás semanal o de viaje */}
+      <div className="flex items-center justify-between gap-2 flex-wrap">
+        <div className="flex items-center gap-1.5 min-w-0">
           <h2 className="text-sm font-semibold uppercase tracking-wider text-zinc-400">
             Ranking del grupo
           </h2>
+          {isTrip && (
+            <span className="inline-flex items-center rounded-full bg-sky-400/15 border border-sky-400/35 px-2 py-0.5 text-[10px] font-extrabold text-sky-300 leading-none shrink-0">
+              ✈️ Viaje
+            </span>
+          )}
           <button
             type="button"
             onClick={() => void onRefetch()}
@@ -253,25 +301,31 @@ export function RankingTab({
         </div>
 
         <div
-          title="Cierre de la temporada semanal (domingo 23:59)"
+          title={
+            isTrip
+              ? 'Tiempo restante del viaje'
+              : 'Cierre de la temporada semanal (domingo 23:59)'
+          }
           className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-bold tabular-nums ${
-            sundayCountdown.expired
+            activeCountdown.expired
               ? 'bg-zinc-900 border-zinc-800 text-zinc-400'
-              : sundayCountdown.isUrgent
+              : activeCountdown.isUrgent
                 ? 'bg-rose-500/10 border-rose-500/30 text-rose-300'
-                : 'bg-zinc-900 border-zinc-800 text-zinc-300'
+                : isTrip
+                  ? 'bg-sky-500/10 border-sky-400/30 text-sky-200'
+                  : 'bg-zinc-900 border-zinc-800 text-zinc-300'
           }`}
         >
-          <Clock className="w-3 h-3 text-lime-400 shrink-0" />
-          <span>
-            {sundayCountdown.expired
-              ? 'Cierre semanal'
-              : `Cierra en ${sundayCountdown.label}`}
-          </span>
+          <Clock
+            className={`w-3 h-3 shrink-0 ${
+              isTrip ? 'text-sky-400' : 'text-lime-400'
+            }`}
+          />
+          <span>{countdownText}</span>
         </div>
       </div>
 
-      {/* Tarjeta destacada: El Pacto Semanal */}
+      {/* Tarjeta destacada: El Pacto Semanal / del Viaje */}
       <div className="rounded-2xl bg-zinc-900 border border-lime-400/25 p-4 shadow-lg shadow-black/30">
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-2">
@@ -280,10 +334,12 @@ export function RankingTab({
             </div>
             <div>
               <p className="text-[11px] font-bold uppercase tracking-wider text-lime-400">
-                El Pacto Semanal
+                {isTrip ? 'El Pacto del Viaje' : 'El Pacto Semanal'}
               </p>
               <p className="text-[11px] text-zinc-500">
-                Lo que se juega el último al cerrar el domingo
+                {isTrip
+                  ? 'Lo que se juega el último al acabar el viaje'
+                  : 'Lo que se juega el último al cerrar el domingo'}
               </p>
             </div>
           </div>
@@ -393,7 +449,9 @@ export function RankingTab({
                   className="inline-flex items-center gap-1.5 rounded-xl bg-lime-400 hover:bg-lime-300 active:scale-[0.99] text-zinc-950 font-black text-xs px-3 py-2 transition-all shrink-0"
                 >
                   <Dices className="w-3.5 h-3.5 stroke-[2.5]" />
-                  <span>Ruleta del castigo</span>
+                  <span>
+                    {isTrip ? 'Ruleta del viaje' : 'Ruleta del castigo'}
+                  </span>
                 </button>
               </div>
             )}
@@ -401,8 +459,8 @@ export function RankingTab({
         )}
       </div>
 
-      {/* Banner de Rescate por Bancarrota */}
-      {isBankrupt && (
+      {/* Banner de Rescate por Bancarrota (oculto si el viaje ya terminó) */}
+      {isBankrupt && !tripEnded && (
         <div className="rounded-2xl bg-gradient-to-r from-amber-500/15 via-rose-500/10 to-amber-500/15 border border-amber-400/40 p-4 space-y-3">
           <div className="flex items-start gap-3">
             <div className="w-9 h-9 rounded-xl bg-amber-400/20 border border-amber-400/40 flex items-center justify-center shrink-0">
@@ -583,6 +641,12 @@ export function RankingTab({
               ? { nickname: ruined.nickname, balance: ruined.balance }
               : null,
             totalMembers: members.length,
+            isTrip,
+            weekLabel: isTrip
+              ? tripEnded
+                ? 'Podio final del viaje'
+                : 'Ranking del viaje'
+              : undefined,
           }}
         />
 

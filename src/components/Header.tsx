@@ -69,6 +69,7 @@ export function Header({
   const codeCopyTimeoutRef = useRef<number | null>(null)
 
   const { group, member } = activeMembership
+  const isTrip = group.mode === 'trip'
   const formattedInviteCode = group.invite_code.toUpperCase()
   const codeCopied = codeCopiedForGroupId === group.id
 
@@ -168,10 +169,15 @@ export function Header({
             P
           </div>
           <div className="min-w-0 text-left">
-            <div className="flex items-center gap-1 min-w-0">
+            <div className="flex items-center gap-1.5 min-w-0">
               <span className="text-sm font-black tracking-tight text-zinc-50 truncate">
                 {group.name}
               </span>
+              {isTrip && (
+                <span className="inline-flex items-center rounded-full bg-sky-400/15 border border-sky-400/35 px-1.5 py-0.5 text-[10px] font-extrabold text-sky-300 leading-none shrink-0">
+                  ✈️ Viaje
+                </span>
+              )}
               <ChevronDown
                 className={`w-3.5 h-3.5 text-zinc-400 shrink-0 transition-transform ${
                   menuOpen ? 'rotate-180' : ''
@@ -259,9 +265,16 @@ export function Header({
                           size="sm"
                         />
                         <div className="min-w-0">
-                          <p className="text-xs font-bold truncate">
-                            {m.group.name}
-                          </p>
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <p className="text-xs font-bold truncate">
+                              {m.group.name}
+                            </p>
+                            {m.group.mode === 'trip' && (
+                              <span className="inline-flex items-center rounded-full bg-sky-400/15 border border-sky-400/30 px-1.5 py-0.5 text-[9px] font-extrabold text-sky-300 leading-none shrink-0">
+                                ✈️ Viaje
+                              </span>
+                            )}
+                          </div>
                           <p className="text-[11px] text-zinc-500 truncate">
                             @{m.member.nickname} ·{' '}
                             {m.member.balance.toLocaleString('es-ES')} monedas
@@ -288,7 +301,9 @@ export function Header({
                   className="w-full flex items-center gap-2 px-2.5 py-2 rounded-xl text-xs font-semibold text-zinc-200 hover:bg-zinc-800/80 transition-colors"
                 >
                   <Dices className="w-3.5 h-3.5 text-lime-400" />
-                  <span>Ruleta del castigo</span>
+                  <span>
+                    {isTrip ? 'Ruleta del viaje' : 'Ruleta del castigo'}
+                  </span>
                 </button>
               )}
 

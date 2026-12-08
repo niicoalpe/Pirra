@@ -22,6 +22,7 @@ export interface WeeklyPodiumStoryPayload {
   ruined: { nickname: string; balance: number } | null
   weekLabel?: string
   totalMembers?: number
+  isTrip?: boolean
 }
 
 export type StoryCardPayload =
@@ -877,7 +878,11 @@ function renderWeeklyPodiumStory(
   ctx.textBaseline = 'top'
   ctx.font = `900 24px ${FONT_FAMILY}`
   ctx.fillStyle = '#a3e635'
-  ctx.fillText('🤝  EL PACTO SEMANAL', contentX + 68, cursorY + 46)
+  ctx.fillText(
+    payload.isTrip ? '🤝  EL PACTO DEL VIAJE' : '🤝  EL PACTO SEMANAL',
+    contentX + 68,
+    cursorY + 46
+  )
 
   ctx.font = `800 ${stakeFontSize}px ${FONT_FAMILY}`
   ctx.fillStyle = '#f4f4f5'
@@ -970,11 +975,12 @@ export async function generateStoryCardPng(payload: StoryCardPayload): Promise<{
     }
   }
 
+  const podiumKindLabel = payload.isTrip ? 'Podio del viaje' : 'Podio semanal'
   return {
     blob,
     fileName: `pirra-podio-${slugify(payload.groupName)}.png`,
-    title: `Pirra · Podio semanal de ${payload.groupName}`,
-    text: `🏆 Podio semanal de ${payload.groupName} en Pirra · Pacto: ${payload.weeklyStake}`,
+    title: `Pirra · ${podiumKindLabel} de ${payload.groupName}`,
+    text: `🏆 ${podiumKindLabel} de ${payload.groupName} en Pirra · Pacto: ${payload.weeklyStake}`,
   }
 }
 

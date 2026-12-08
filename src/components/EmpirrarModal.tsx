@@ -9,6 +9,7 @@ interface EmpirrarModalProps {
   initialOption?: BetOption
   balance: number
   hasSpunThisWeek: boolean
+  isTrip?: boolean
   onOpenRoulette: () => void
   onClose: () => void
   onConfirm: (betId: string, option: BetOption, amount: number) => Promise<void>
@@ -21,6 +22,7 @@ export function EmpirrarModal({
   initialOption = 'A',
   balance,
   hasSpunThisWeek,
+  isTrip = false,
   onOpenRoulette,
   onClose,
   onConfirm,
@@ -53,7 +55,11 @@ export function EmpirrarModal({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!hasSpunThisWeek) {
-      setError('Tira la ruleta semanal antes de empirrar.')
+      setError(
+        isTrip
+          ? 'Tira la ruleta del viaje antes de empirrar.'
+          : 'Tira la ruleta semanal antes de empirrar.'
+      )
       return
     }
     if (!canSubmit) return
@@ -130,7 +136,12 @@ export function EmpirrarModal({
           >
             <RouletteGateCard
               compact
-              description="Antes de empirrar esta semana, gira la ruleta para descubrir quién elige el castigo."
+              isTrip={isTrip}
+              description={
+                isTrip
+                  ? 'Antes de empirrar en este viaje, gira la ruleta del viaje para descubrir quién elige el castigo.'
+                  : 'Antes de empirrar esta semana, gira la ruleta para descubrir quién elige el castigo.'
+              }
               onOpenRoulette={() => {
                 onClose()
                 onOpenRoulette()

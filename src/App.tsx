@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Flame, Plus, Trophy, Loader2 } from 'lucide-react'
 import { usePirraSession } from './hooks/usePirraSession'
 import { type CreateBetInput, useGroupBets } from './hooks/useGroupBets'
@@ -122,7 +122,8 @@ export function App() {
     activeMembership?.group.id ?? null,
     activeMembership?.group.current_week_start ?? null,
     activeMembership?.member.nickname ?? null,
-    serverStakeLocked
+    serverStakeLocked,
+    activeMembership?.group.mode ?? null
   )
 
   const handleBalanceChanged = useCallback(async () => {
@@ -156,30 +157,46 @@ export function App() {
     activeMembership?.member.nickname ?? null
   )
 
+  const isActiveGroupTrip = activeMembership?.group.mode === 'trip'
+
+  const unresolvedBetsCount = useMemo(
+    () => bets.filter((item) => item.bet.status !== 'resolved').length,
+    [bets]
+  )
+
   const { hasSpunThisWeek } = useRouletteSpunThisWeek(
     activeMembership?.group.id ?? '',
     activeMembership?.group.current_week_start ?? null,
-    user?.id ?? ''
+    user?.id ?? '',
+    activeMembership?.group.mode ?? null
   )
 
   const handlePlaceWager = useCallback(
     async (betId: string, option: BetOption, amount: number) => {
       if (!hasSpunThisWeek) {
-        throw new Error('Tira la ruleta semanal antes de empirrar.')
+        throw new Error(
+          isActiveGroupTrip
+            ? 'Tira la ruleta del viaje antes de empirrar.'
+            : 'Tira la ruleta semanal antes de empirrar.'
+        )
       }
       return placeWager(betId, option, amount)
     },
-    [hasSpunThisWeek, placeWager]
+    [hasSpunThisWeek, isActiveGroupTrip, placeWager]
   )
 
   const handleCreateBet = useCallback(
     async (input: CreateBetInput) => {
       if (!hasSpunThisWeek) {
-        throw new Error('Tira la ruleta semanal antes de crear una apuesta.')
+        throw new Error(
+          isActiveGroupTrip
+            ? 'Tira la ruleta del viaje antes de crear una apuesta.'
+            : 'Tira la ruleta semanal antes de crear una apuesta.'
+        )
       }
       return createBet(input)
     },
-    [hasSpunThisWeek, createBet]
+    [hasSpunThisWeek, isActiveGroupTrip, createBet]
   )
 
   if (authLoading || (user && groupsLoading && memberships.length === 0)) {
@@ -320,6 +337,8 @@ export function App() {
             <BetsFeed
               bets={bets}
               group={activeMembership.group}
+              rankingMembers={rankingMembers}
+              rankingLoading={rankingLoading}
               memberCount={rankingLoading ? null : rankingMembers.length}
               loading={betsLoading}
               refreshing={betsRefreshing}
@@ -345,10 +364,13 @@ export function App() {
 
           {activeTab === 'crear' && (
             <CreateBetForm
+              group={activeMembership.group}
               activeFreeBetsCount={activeFreeBetsCount}
+              unresolvedBetsCount={unresolvedBetsCount}
               hasSpunThisWeek={hasSpunThisWeek}
               onOpenRoulette={handleOpenRoulette}
               onCreateBet={handleCreateBet}
+              onGoToFeed={() => setActiveTab('apuestas')}
               onSuccessRedirect={() => {
                 showToast('🚀 ¡Apuesta lanzada!')
                 setActiveTab('apuestas')
@@ -362,6 +384,7 @@ export function App() {
               currentMember={activeMembership.member}
               members={rankingMembers}
               history={weeklyHistory}
+              unresolvedBetsCount={unresolvedBetsCount}
               loading={rankingLoading}
               refreshing={rankingRefreshing}
               error={rankingError}
@@ -373,6 +396,7 @@ export function App() {
               stakeChooserNickname={effectiveChooserNickname}
               stakeLocked={stakeLocked}
               onOpenRoulette={handleOpenRoulette}
+              onGoToActiveBets={() => setActiveTab('apuestas')}
             />
           )}
         </main>
@@ -542,7 +566,11 @@ export function App() {
           onSaveStake={async (nextStake) => {
             await updateGroupStake(nextStake)
             await refreshMemberships()
-            showToast('🎯 ¡Nuevo pacto semanal activado!')
+            showToast(
+              isActiveGroupTrip
+                ? '🎯 ¡Nuevo pacto del viaje activado!'
+                : '🎯 ¡Nuevo pacto semanal activado!'
+            )
           }}
           onClose={() => setShowRouletteModal(false)}
         />

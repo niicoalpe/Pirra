@@ -16,17 +16,25 @@ export function buildActiveBetWhatsAppMessage(
 }
 
 export function buildWhatsAppShareMessage(
-  group: Pick<Group, 'name' | 'invite_code' | 'weekly_stake'>,
+  group: Pick<Group, 'name' | 'invite_code' | 'weekly_stake'> &
+    Partial<Pick<Group, 'mode'>>,
   leaderInfo?: { nickname: string; balance: number } | null
 ): string {
   const inviteUrl = getGroupInviteUrl(group.invite_code)
+  const isTrip = group.mode === 'trip'
   const lines = [
-    `🍺🔥 *¡Únete a "${group.name}" en Pirra!*`,
+    isTrip
+      ? `✈️🔥 *¡Únete al viaje "${group.name}" en Pirra!*`
+      : `🍺🔥 *¡Únete a "${group.name}" en Pirra!*`,
     leaderInfo
       ? `👑 Ahora mismo manda *${leaderInfo.nickname}* con ${leaderInfo.balance.toLocaleString('es-ES')} 🪙.`
       : `🎯 Demuestra quién manda en las apuestas del grupo.`,
-    `🤝 *El Pacto Semanal:* ${group.weekly_stake}`,
-    `👇 Entra aquí antes de que cierre la semana:\n${inviteUrl}`,
+    isTrip
+      ? `🤝 *El Pacto del Viaje:* ${group.weekly_stake}`
+      : `🤝 *El Pacto Semanal:* ${group.weekly_stake}`,
+    isTrip
+      ? `👇 Entra aquí antes de que acabe el viaje:\n${inviteUrl}`
+      : `👇 Entra aquí antes de que cierre la semana:\n${inviteUrl}`,
   ]
   return lines.join('\n\n')
 }

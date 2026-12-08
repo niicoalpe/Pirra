@@ -1,7 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { notifyGroupPush } from '../lib/pushNotifications'
 import { supabase } from '../lib/supabase'
-import type { Group, GroupMember, WeeklyHistory } from '../types/database'
+import type {
+  Group,
+  GroupMember,
+  GroupMode,
+  WeeklyHistory,
+} from '../types/database'
 import { errorMessage } from '../lib/errors'
 
 const ROULETTE_CHOOSER_STORAGE_KEY = 'pirra_roulette_chooser_v1'
@@ -114,8 +119,11 @@ export function useGroupRanking(
   groupId: string | null,
   currentWeekStart?: string | null,
   currentMemberNickname?: string | null,
-  serverStakeLocked?: boolean | null
+  serverStakeLocked?: boolean | null,
+  groupMode?: GroupMode | null
 ) {
+  const isTrip = groupMode === 'trip'
+  const effectiveCycleKey = isTrip ? 'trip' : currentWeekStart
   const [members, setMembers] = useState<GroupMember[]>([])
   const [history, setHistory] = useState<WeeklyHistory[]>([])
   const [loadedGroupId, setLoadedGroupId] = useState<string | null>(null)
@@ -139,8 +147,8 @@ export function useGroupRanking(
   const loading = Boolean(groupId && loadedGroupId !== groupId)
 
   const localChooser = useMemo(
-    () => resolveChooserFromMap(chooserMap, groupId, currentWeekStart),
-    [chooserMap, groupId, currentWeekStart]
+    () => resolveChooserFromMap(chooserMap, groupId, effectiveCycleKey),
+    [chooserMap, groupId, effectiveCycleKey]
   )
 
   const stakeLocked = useMemo(
@@ -203,7 +211,9 @@ export function useGroupRanking(
 
       if (stakeLocked) {
         throw new Error(
-          'El castigo de esta semana ya está fijado y no se puede cambiar'
+          isTrip
+            ? 'El castigo de este viaje ya está fijado y no se puede cambiar'
+            : 'El castigo de esta semana ya está fijado y no se puede cambiar'
         )
       }
 
@@ -220,7 +230,7 @@ export function useGroupRanking(
       const updatedGroup = data as Group
 
       setChooserMap((prev) => {
-        const existing = resolveChooserFromMap(prev, groupId, currentWeekStart)
+        const existing = resolveChooserFromMap(prev, groupId, effectiveCycleKey)
         const nextEntry: StoredStakeChooser = {
           userId:
             updatedGroup.stake_chooser_user_id ?? existing?.userId ?? '',
@@ -229,7 +239,7 @@ export function useGroupRanking(
             existing?.nickname ??
             currentMemberNickname?.trim() ??
             '',
-          weekStart: currentWeekStart ?? existing?.weekStart ?? '',
+          weekStart: effectiveCycleKey ?? existing?.weekStart ?? '',
           stakeLocked: true,
         }
         const next = { ...prev, [groupId]: nextEntry }
@@ -245,13 +255,15 @@ export function useGroupRanking(
       notifyGroupPush({
         group_id: groupId,
         title: 'Pirra',
-        body: `⚖️ ${actorNickname} ha fijado el castigo semanal: "${updatedGroup.weekly_stake}"`,
+        body: isTrip
+          ? `⚖️ ${actorNickname} ha fijado el castigo del viaje: "${updatedGroup.weekly_stake}"`
+          : `⚖️ ${actorNickname} ha fijado el castigo semanal: "${updatedGroup.weekly_stake}"`,
         url: '/?tab=ranking',
       })
 
       return updatedGroup
     },
-    [groupId, currentWeekStart, currentMemberNickname, stakeLocked]
+    [groupId, effectiveCycleKey, currentMemberNickname, stakeLocked, isTrip]
   )
 
   const spinGroupStakeChooser = useCallback(
@@ -285,11 +297,11 @@ export function useGroupRanking(
       const alreadyChosen = Boolean(raw?.already_chosen)
 
       setChooserMap((prev) => {
-        const existing = resolveChooserFromMap(prev, groupId, currentWeekStart)
+        const existing = resolveChooserFromMap(prev, groupId, effectiveCycleKey)
         const entry: StoredStakeChooser = {
           userId: chooserUserId,
           nickname: chooserNickname,
-          weekStart: currentWeekStart ?? '',
+          weekStart: effectiveCycleKey ?? '',
           stakeLocked: existing?.stakeLocked ?? false,
         }
         const next = { ...prev, [groupId]: entry }
@@ -303,7 +315,7 @@ export function useGroupRanking(
         already_chosen: alreadyChosen,
       }
     },
-    [groupId, currentWeekStart]
+    [groupId, effectiveCycleKey]
   )
 
   const claimDailyRescue = useCallback(async (): Promise<GroupMember> => {

@@ -3,11 +3,18 @@ import type { Session, User } from '@supabase/supabase-js'
 import { clearGroupRouletteSpunStorage } from '../lib/rouletteStorage'
 import { supabase } from '../lib/supabase'
 import type {
+  Database,
   Group,
   GroupMember,
+  GroupMode,
   LeaveGroupAction,
   LeaveGroupResult,
 } from '../types/database'
+
+export interface CreateGroupOptions {
+  mode?: GroupMode
+  tripEndsAt?: string | null
+}
 import { clearStoredGroupRouletteChooser } from './useGroupRanking'
 
 const ACTIVE_GROUP_STORAGE_KEY = 'pirra_active_group_id'
@@ -241,6 +248,15 @@ export function usePirraSession() {
   useEffect(() => {
     if (!activeGroupId || !user) return
     if (checkedWeekForGroupRef.current === activeGroupId) return
+
+    const targetGroup = memberships.find(
+      (m) => m.group.id === activeGroupId
+    )?.group
+    if (targetGroup?.mode === 'trip') {
+      checkedWeekForGroupRef.current = activeGroupId
+      return
+    }
+
     checkedWeekForGroupRef.current = activeGroupId
 
     let cancelled = false
@@ -266,7 +282,7 @@ export function usePirraSession() {
     return () => {
       cancelled = true
     }
-  }, [activeGroupId, user, fetchMemberships])
+  }, [activeGroupId, user, memberships, fetchMemberships])
 
   const selectGroup = useCallback((groupId: string) => {
     checkedWeekForGroupRef.current = null
@@ -275,13 +291,31 @@ export function usePirraSession() {
   }, [])
 
   const createGroup = useCallback(
-    async (name: string, nickname: string): Promise<Group> => {
+    async (
+      name: string,
+      nickname: string,
+      options?: CreateGroupOptions
+    ): Promise<Group> => {
       if (!user) throw new Error('Debes iniciar sesión primero')
 
-      const { data, error } = await supabase.rpc('create_group_with_member', {
-        p_name: name.trim(),
-        p_nickname: nickname.trim(),
-      })
+      const mode: GroupMode = options?.mode === 'trip' ? 'trip' : 'weekly'
+      const rpcArgs: Database['public']['Functions']['create_group_with_member']['Args'] =
+        mode === 'trip'
+          ? {
+              p_name: name.trim(),
+              p_nickname: nickname.trim(),
+              p_mode: 'trip',
+              p_trip_ends_at: options?.tripEndsAt ?? null,
+            }
+          : {
+              p_name: name.trim(),
+              p_nickname: nickname.trim(),
+            }
+
+      const { data, error } = await supabase.rpc(
+        'create_group_with_member',
+        rpcArgs
+      )
 
       if (error) throw new Error(error.message)
 

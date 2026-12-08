@@ -4,12 +4,14 @@ interface RouletteGateCardProps {
   description: string
   onOpenRoulette: () => void
   compact?: boolean
+  isTrip?: boolean
 }
 
 export function RouletteGateCard({
   description,
   onOpenRoulette,
   compact = false,
+  isTrip = false,
 }: RouletteGateCardProps) {
   return (
     <div
@@ -23,7 +25,9 @@ export function RouletteGateCard({
 
       <div className="space-y-1.5">
         <h3 className="text-base font-black tracking-tight text-zinc-50">
-          🎡 Tira la ruleta semanal primero
+          {isTrip
+            ? '🎡 Tira la ruleta del viaje primero'
+            : '🎡 Tira la ruleta semanal primero'}
         </h3>
         <p className="text-xs text-zinc-300 leading-relaxed max-w-xs mx-auto">
           {description}
@@ -36,7 +40,7 @@ export function RouletteGateCard({
         className="w-full py-3.5 px-4 rounded-2xl bg-lime-400 hover:bg-lime-300 active:scale-[0.99] text-zinc-950 font-black text-sm tracking-wide flex items-center justify-center gap-2 transition-all shadow-[0_0_24px_rgba(163,230,53,0.28)]"
       >
         <Dices className="w-4 h-4 stroke-[2.5]" />
-        <span>Tirar la ruleta</span>
+        <span>{isTrip ? 'Tirar la ruleta del viaje' : 'Tirar la ruleta'}</span>
       </button>
     </div>
   )

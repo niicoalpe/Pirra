@@ -1,6 +1,8 @@
 import { useCallback, useMemo, useSyncExternalStore } from 'react'
+import type { GroupMode } from '../types/database'
 
 const ROULETTE_SPUN_EVENT = 'pirra:roulette-spun'
+const TRIP_ROULETTE_CYCLE_KEY = 'trip'
 const inMemorySpunKeys = new Set<string>()
 
 export function getRouletteWeekKey(currentWeekStart?: string | null): string {
@@ -22,6 +24,16 @@ export function getRouletteWeekKey(currentWeekStart?: string | null): string {
     month: '2-digit',
     day: '2-digit',
   }).format(new Date())
+}
+
+export function getRouletteCycleKey(
+  currentWeekStart?: string | null,
+  groupMode?: GroupMode | null
+): string {
+  if (groupMode === 'trip') {
+    return TRIP_ROULETTE_CYCLE_KEY
+  }
+  return getRouletteWeekKey(currentWeekStart)
 }
 
 export function buildRouletteSpunStorageKey(
@@ -94,15 +106,16 @@ function subscribeRouletteSpun(onStoreChange: () => void): () => void {
 export function useRouletteSpunThisWeek(
   groupId: string,
   currentWeekStart: string | null | undefined,
-  userId: string
+  userId: string,
+  groupMode?: GroupMode | null
 ) {
-  const weekKey = useMemo(
-    () => getRouletteWeekKey(currentWeekStart),
-    [currentWeekStart]
+  const cycleKey = useMemo(
+    () => getRouletteCycleKey(currentWeekStart, groupMode),
+    [currentWeekStart, groupMode]
   )
   const rouletteSpunStorageKey = useMemo(
-    () => buildRouletteSpunStorageKey(groupId, weekKey, userId),
-    [groupId, weekKey, userId]
+    () => buildRouletteSpunStorageKey(groupId, cycleKey, userId),
+    [groupId, cycleKey, userId]
   )
 
   const getSnapshot = useCallback(

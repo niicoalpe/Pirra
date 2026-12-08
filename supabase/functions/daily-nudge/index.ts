@@ -29,6 +29,17 @@ interface PushSubscriptionRow {
   auth: string
 }
 
+interface GroupMemberRow {
+  user_id: string
+  group_id: string
+}
+
+interface GroupRow {
+  id: string
+  mode: 'weekly' | 'trip' | null
+  trip_ends_at: string | null
+}
+
 const DAILY_NUDGE_COPYS: readonly string[] = [
   '🔥 ¿Nadie se atreve hoy? Lanza una apuesta antes de que se enfríe el grupo',
   '🪙 Tus monedas están cogiendo polvo… Entra y pica a tus colegas',
@@ -175,8 +186,80 @@ Deno.serve(async (req: Request): Promise<Response> => {
     return jsonResponse({ error: subscriptionsError.message }, 500)
   }
 
-  const subscriptions = ((subscriptionRows ?? []) as PushSubscriptionRow[]).filter(
-    (sub) => HTTPS_ENDPOINT_REGEX.test(sub.endpoint)
+  const validSubscriptions = (
+    (subscriptionRows ?? []) as PushSubscriptionRow[]
+  ).filter((sub) => HTTPS_ENDPOINT_REGEX.test(sub.endpoint))
+  if (validSubscriptions.length === 0) {
+    return jsonResponse({ sent: 0, failed: 0, removed: 0 })
+  }
+
+  // 3.1 Excluir usuarios que solo pertenezcan a grupos en Modo Viaje ya terminados (trip_ends_at <= now())
+  const subscribedUserIds = [
+    ...new Set(validSubscriptions.map((sub) => sub.user_id).filter(Boolean)),
+  ]
+  if (subscribedUserIds.length === 0) {
+    return jsonResponse({ sent: 0, failed: 0, removed: 0 })
+  }
+
+  const { data: memberRows, error: membersError } = await supabaseAdmin
+    .from('group_members')
+    .select('user_id, group_id')
+    .in('user_id', subscribedUserIds)
+
+  if (membersError) {
+    console.error(
+      'Error al obtener membresías en daily-nudge:',
+      membersError.message
+    )
+    return jsonResponse({ error: membersError.message }, 500)
+  }
+
+  const memberships = (memberRows ?? []) as GroupMemberRow[]
+  const groupIds = [
+    ...new Set(memberships.map((m) => m.group_id).filter(Boolean)),
+  ]
+  if (groupIds.length === 0) {
+    return jsonResponse({ sent: 0, failed: 0, removed: 0 })
+  }
+
+  const nowMs = Date.now()
+  const nowIso = new Date(nowMs).toISOString()
+  const { data: activeGroupRows, error: groupsError } = await supabaseAdmin
+    .from('groups')
+    .select('id, mode, trip_ends_at')
+    .in('id', groupIds)
+    .or(`mode.neq.trip,trip_ends_at.gt.${nowIso}`)
+
+  if (groupsError) {
+    console.error(
+      'Error al filtrar grupos activos en daily-nudge:',
+      groupsError.message
+    )
+    return jsonResponse({ error: groupsError.message }, 500)
+  }
+
+  const activeGroupIds = new Set(
+    ((activeGroupRows ?? []) as GroupRow[])
+      .filter((group) => {
+        if (group.mode === 'trip') {
+          if (!group.trip_ends_at) return false
+          const endsMs = new Date(group.trip_ends_at).getTime()
+          return Number.isFinite(endsMs) && endsMs > nowMs
+        }
+        return true
+      })
+      .map((group) => group.id)
+  )
+
+  const eligibleUserIds = new Set<string>()
+  for (const membership of memberships) {
+    if (activeGroupIds.has(membership.group_id)) {
+      eligibleUserIds.add(membership.user_id)
+    }
+  }
+
+  const subscriptions = validSubscriptions.filter((sub) =>
+    eligibleUserIds.has(sub.user_id)
   )
   if (subscriptions.length === 0) {
     return jsonResponse({ sent: 0, failed: 0, removed: 0 })

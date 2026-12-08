@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import {
   AlertCircle,
+  ArrowRight,
   Clock,
   Info,
   Loader2,
@@ -12,10 +13,14 @@ import {
 import type { CreateBetInput } from '../hooks/useGroupBets'
 import { useNow } from '../hooks/useGroupBets'
 import {
-  computeClosesAtForDuration,
+  computeClosesAtForGroupBet,
   formatClosesAtLabel,
+  formatTripEndDayTime,
+  isTripGroup,
+  isTripGroupEnded,
 } from '../lib/betUtils'
 import { errorMessage } from '../lib/errors'
+import type { Group } from '../types/database'
 import { RouletteGateCard } from './RouletteGateCard'
 
 interface BetTemplate {
@@ -80,19 +85,25 @@ const DURATION_OPTIONS = [
 const MAX_FREE_ACTIVE_BETS = 2
 
 interface CreateBetFormProps {
+  group: Group
   activeFreeBetsCount: number
+  unresolvedBetsCount?: number
   hasSpunThisWeek: boolean
   onOpenRoulette: () => void
   onCreateBet: (input: CreateBetInput) => Promise<unknown>
   onSuccessRedirect: () => void
+  onGoToFeed?: () => void
 }
 
 export function CreateBetForm({
+  group,
   activeFreeBetsCount,
+  unresolvedBetsCount = 0,
   hasSpunThisWeek,
   onOpenRoulette,
   onCreateBet,
   onSuccessRedirect,
+  onGoToFeed,
 }: CreateBetFormProps) {
   const [title, setTitle] = useState('')
   const [optionA, setOptionA] = useState('Sí')
@@ -102,12 +113,13 @@ export function CreateBetForm({
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  // Refresca cada 30s para que la hora estimada y el ajuste al domingo 23:59 estén siempre al día
-  const nowMs = useNow(30_000)
+  const nowMs = useNow(1000)
+  const isTrip = isTripGroup(group)
+  const tripEnded = isTripGroupEnded(group, nowMs)
 
   const closePreview = useMemo(
-    () => computeClosesAtForDuration(durationHours, nowMs),
-    [durationHours, nowMs]
+    () => computeClosesAtForGroupBet(durationHours, nowMs, group),
+    [durationHours, nowMs, group]
   )
 
   const isFreeLimitReached = activeFreeBetsCount >= MAX_FREE_ACTIVE_BETS
@@ -123,6 +135,7 @@ export function CreateBetForm({
     !submitting &&
     !isBlockedByLimit &&
     !closePreview.isWeekClosed &&
+    !closePreview.isTripClosed &&
     hasValidFields
 
   const applyTemplate = (template: BetTemplate) => {
@@ -147,12 +160,24 @@ export function CreateBetForm({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!hasSpunThisWeek) {
-      setError('Tira la ruleta semanal antes de crear una apuesta.')
+      setError(
+        isTrip
+          ? 'Tira la ruleta del viaje antes de crear una apuesta.'
+          : 'Tira la ruleta semanal antes de crear una apuesta.'
+      )
       return
     }
     if (!canSubmit) return
 
-    const freshClose = computeClosesAtForDuration(durationHours, Date.now())
+    const freshClose = computeClosesAtForGroupBet(
+      durationHours,
+      Date.now(),
+      group
+    )
+    if (freshClose.isTripClosed) {
+      setError('Este viaje ya ha terminado y no admite nuevas apuestas.')
+      return
+    }
     if (freshClose.isWeekClosed) {
       setError(
         'La semana actual ya está cerrando (domingo 23:59). Inténtalo en la nueva semana.'
@@ -178,23 +203,78 @@ export function CreateBetForm({
       setIsDaily(false)
       onSuccessRedirect()
     } catch (err) {
-      setError(
-        errorMessage(err, 'No se pudo crear la apuesta')
-      )
+      setError(errorMessage(err, 'No se pudo crear la apuesta'))
     } finally {
       setSubmitting(false)
     }
   }
 
+  if (isTrip && tripEnded) {
+    return (
+      <section
+        className="space-y-4"
+        style={{
+          paddingBottom:
+            'calc(env(safe-area-inset-bottom, 0px) + var(--safe-bottom-fallback, 0px) + 1.5rem)',
+        }}
+      >
+        <div>
+          <h2 className="text-sm font-semibold uppercase tracking-wider text-zinc-400">
+            Nueva apuesta
+          </h2>
+          <p className="text-xs text-zinc-500 mt-1">
+            Grupo en Modo Viaje · {group.name}
+          </p>
+        </div>
+
+        <div className="rounded-3xl bg-gradient-to-br from-sky-500/15 via-zinc-900/95 to-zinc-900 border border-sky-400/35 p-6 text-center space-y-4 shadow-lg shadow-black/30">
+          <div className="w-12 h-12 rounded-2xl bg-sky-400/15 border border-sky-400/35 flex items-center justify-center mx-auto text-2xl">
+            🏁
+          </div>
+
+          <div className="space-y-1.5">
+            <h3 className="text-base font-black tracking-tight text-zinc-50">
+              🏁 Este viaje ya ha terminado
+            </h3>
+            <p className="text-xs text-zinc-300 leading-relaxed max-w-xs mx-auto">
+              Ya no se pueden crear nuevas apuestas en este viaje, pero aún
+              podéis resolver las apuestas abiertas en el feed para cerrar el
+              marcador definitivo.
+            </p>
+          </div>
+
+          {unresolvedBetsCount > 0 && (
+            <div className="rounded-2xl bg-amber-400/15 border border-amber-400/35 px-3.5 py-2.5 text-xs font-bold text-amber-100">
+              {unresolvedBetsCount === 1
+                ? 'Queda 1 apuesta abierta por resolver en el feed'
+                : `Quedan ${unresolvedBetsCount} apuestas abiertas por resolver en el feed`}
+            </div>
+          )}
+
+          {onGoToFeed && (
+            <button
+              type="button"
+              onClick={onGoToFeed}
+              className="w-full py-3.5 px-4 rounded-2xl bg-lime-400 hover:bg-lime-300 active:scale-[0.99] text-zinc-950 font-black text-sm tracking-wide flex items-center justify-center gap-2 transition-all shadow-[0_0_24px_rgba(163,230,53,0.28)]"
+            >
+              <span>Ir a las apuestas del feed</span>
+              <ArrowRight className="w-4 h-4 stroke-[2.5]" />
+            </button>
+          )}
+        </div>
+      </section>
+    )
+  }
+
   if (!hasSpunThisWeek) {
     return (
       <section
-      className="space-y-4"
-      style={{
-        paddingBottom:
-          'calc(env(safe-area-inset-bottom, 0px) + var(--safe-bottom-fallback, 0px) + 1.5rem)',
-      }}
-    >
+        className="space-y-4"
+        style={{
+          paddingBottom:
+            'calc(env(safe-area-inset-bottom, 0px) + var(--safe-bottom-fallback, 0px) + 1.5rem)',
+        }}
+      >
         <div>
           <h2 className="text-sm font-semibold uppercase tracking-wider text-zinc-400">
             Nueva apuesta
@@ -205,7 +285,12 @@ export function CreateBetForm({
         </div>
 
         <RouletteGateCard
-          description="Antes de crear tu primera apuesta de la semana, gira la ruleta para descubrir quién elige el castigo."
+          isTrip={isTrip}
+          description={
+            isTrip
+              ? 'Antes de crear tu primera apuesta del viaje, gira la ruleta del viaje para descubrir quién elige el castigo.'
+              : 'Antes de crear tu primera apuesta de la semana, gira la ruleta para descubrir quién elige el castigo.'
+          }
           onOpenRoulette={onOpenRoulette}
         />
       </section>
@@ -238,7 +323,8 @@ export function CreateBetForm({
               : 'bg-zinc-900 border-zinc-800 text-zinc-400'
           }`}
         >
-          Tus apuestas libres activas: {activeFreeBetsCount}/{MAX_FREE_ACTIVE_BETS}
+          Tus apuestas libres activas: {activeFreeBetsCount}/
+          {MAX_FREE_ACTIVE_BETS}
         </span>
       </div>
 
@@ -248,11 +334,15 @@ export function CreateBetForm({
           <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
           <div className="space-y-0.5 text-xs">
             <p className="font-bold text-amber-200">
-              Límite de apuestas libres alcanzado ({activeFreeBetsCount}/{MAX_FREE_ACTIVE_BETS})
+              Límite de apuestas libres alcanzado ({activeFreeBetsCount}/
+              {MAX_FREE_ACTIVE_BETS})
             </p>
             <p className="text-amber-200/80 leading-relaxed">
-              Resuelve alguna de tus apuestas activas para lanzar otra apuesta libre, o activa el switch de{' '}
-              <span className="font-semibold text-amber-100">Apuesta del Día</span>{' '}
+              Resuelve alguna de tus apuestas activas para lanzar otra apuesta
+              libre, o activa el switch de{' '}
+              <span className="font-semibold text-amber-100">
+                Apuesta del Día
+              </span>{' '}
               más abajo.
             </p>
           </div>
@@ -407,12 +497,21 @@ export function CreateBetForm({
             })}
           </div>
 
+          {/* Aviso suave informativo en Modo Viaje si la duración supera `trip_ends_at` */}
+          {closePreview.wasClampedToTrip && closePreview.tripEndDate && (
+            <div className="rounded-xl bg-sky-400/10 border border-sky-400/25 px-3 py-2 text-[11px] font-medium text-sky-200">
+              ⏳ Se cerrará al acabar el viaje (
+              {formatTripEndDayTime(closePreview.tripEndDate)})
+            </div>
+          )}
+
           {/* Aviso de ajuste automático por regla de cierre semanal (domingo 23:59) */}
-          {closePreview.wasClamped && (
+          {closePreview.wasClampedToWeek && (
             <div className="rounded-xl bg-amber-400/10 border border-amber-400/25 px-3 py-2 flex items-start gap-2 text-[11px] text-amber-200">
               <Info className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
               <span>
-                La duración seleccionada supera el fin de semana. Se ha ajustado automáticamente al cierre semanal:{' '}
+                La duración seleccionada supera el fin de semana. Se ha ajustado
+                automáticamente al cierre semanal:{' '}
                 <strong className="text-amber-100">domingo a las 23:59</strong>.
               </span>
             </div>
@@ -422,7 +521,8 @@ export function CreateBetForm({
             <div className="rounded-xl bg-rose-500/10 border border-rose-500/30 px-3 py-2 flex items-start gap-2 text-[11px] text-rose-300">
               <AlertCircle className="w-3.5 h-3.5 text-rose-400 shrink-0 mt-0.5" />
               <span>
-                El cierre semanal (domingo 23:59) acaba de alcanzarse. Espera unos instantes al inicio de la nueva semana.
+                El cierre semanal (domingo 23:59) acaba de alcanzarse. Espera
+                unos instantes al inicio de la nueva semana.
               </span>
             </div>
           )}
@@ -452,7 +552,8 @@ export function CreateBetForm({
                   Marcar como Apuesta del Día (+200 🪙 bote extra)
                 </p>
                 <p className="text-[11px] text-zinc-400 mt-0.5">
-                  Aparecerá destacada arriba del Feed y no consume tu límite de apuestas libres.
+                  Aparecerá destacada arriba del Feed y no consume tu límite de
+                  apuestas libres.
                 </p>
               </div>
             </div>

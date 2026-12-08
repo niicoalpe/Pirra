@@ -1,4 +1,4 @@
-import type { Bet, BetOption, Wager } from '../types/database'
+import type { Bet, BetOption, Group, Wager } from '../types/database'
 
 export interface CountdownInfo {
   expired: boolean
@@ -176,11 +176,87 @@ export function getOptionLabel(bet: Bet, option: BetOption): string {
   return option === 'A' ? bet.option_a : bet.option_b
 }
 
+export function isTripGroup(
+  group: Pick<Group, 'mode'> | null | undefined
+): boolean {
+  return group?.mode === 'trip'
+}
+
+export function isTripGroupEnded(
+  group: Pick<Group, 'mode' | 'trip_ends_at'> | null | undefined,
+  nowMs: number = Date.now()
+): boolean {
+  if (group?.mode !== 'trip' || !group.trip_ends_at) return false
+  const endMs = new Date(group.trip_ends_at).getTime()
+  return Number.isFinite(endMs) && nowMs >= endMs
+}
+
+export function formatTripRemainingCountdown(
+  tripEndsAt: string,
+  nowMs: number
+): CountdownInfo {
+  const targetMs = new Date(tripEndsAt).getTime()
+  const diffMs = targetMs - nowMs
+
+  if (!Number.isFinite(targetMs) || diffMs <= 0) {
+    return {
+      expired: true,
+      isUrgent: false,
+      label: 'Viaje terminado',
+    }
+  }
+
+  const totalSeconds = Math.floor(diffMs / 1000)
+  const days = Math.floor(totalSeconds / 86400)
+  const hours = Math.floor((totalSeconds % 86400) / 3600)
+  const minutes = Math.floor((totalSeconds % 3600) / 60)
+  const seconds = totalSeconds % 60
+
+  let label: string
+  if (days > 0) {
+    label = `El viaje acaba en ${days}d ${hours}h`
+  } else if (hours > 0) {
+    label = `El viaje acaba en ${hours}h ${minutes}m`
+  } else {
+    label = `El viaje acaba en ${minutes}m ${pad2(seconds)}s`
+  }
+
+  return {
+    expired: false,
+    isUrgent: diffMs < 2 * 60 * 60 * 1000,
+    label,
+  }
+}
+
+export function formatTripEndDayTime(tripEndsAt: string | Date): string {
+  const date =
+    typeof tripEndsAt === 'string' ? new Date(tripEndsAt) : tripEndsAt
+  if (!Number.isFinite(date.getTime())) return ''
+  const weekday = date
+    .toLocaleDateString('es-ES', { weekday: 'long' })
+    .toLowerCase()
+  const day = date.getDate()
+  const timeStr = date.toLocaleTimeString('es-ES', {
+    hour: '2-digit',
+    minute: '2-digit',
+  })
+  return `${weekday} ${day} ${timeStr}`
+}
+
 export interface WeeklyCloseCalculation {
   closesAt: Date
   sundayLimit: Date
   wasClamped: boolean
   isWeekClosed: boolean
+}
+
+export interface GroupBetCloseCalculation {
+  closesAt: Date
+  wasClampedToWeek: boolean
+  wasClampedToTrip: boolean
+  isWeekClosed: boolean
+  isTripClosed: boolean
+  tripEndDate: Date | null
 }
 
 /**
@@ -213,6 +289,47 @@ export function computeClosesAtForDuration(
     sundayLimit,
     wasClamped,
     isWeekClosed,
+  }
+}
+
+export function computeClosesAtForGroupBet(
+  durationHours: number,
+  nowMs: number = Date.now(),
+  group?: Pick<Group, 'mode' | 'trip_ends_at'> | null
+): GroupBetCloseCalculation {
+  if (group?.mode === 'trip' && group.trip_ends_at) {
+    const tripEndMs = new Date(group.trip_ends_at).getTime()
+    if (Number.isFinite(tripEndMs)) {
+      const tripEndDate = new Date(tripEndMs)
+      const isTripClosed = nowMs >= tripEndMs
+      const rawClosesAt = new Date(nowMs + durationHours * 60 * 60 * 1000)
+      const wasClampedToTrip =
+        !isTripClosed && rawClosesAt.getTime() > tripEndMs
+      const closesAt = isTripClosed
+        ? tripEndDate
+        : wasClampedToTrip
+          ? tripEndDate
+          : rawClosesAt
+
+      return {
+        closesAt,
+        wasClampedToWeek: false,
+        wasClampedToTrip,
+        isWeekClosed: false,
+        isTripClosed: isTripClosed || closesAt.getTime() <= nowMs,
+        tripEndDate,
+      }
+    }
+  }
+
+  const weekly = computeClosesAtForDuration(durationHours, nowMs)
+  return {
+    closesAt: weekly.closesAt,
+    wasClampedToWeek: weekly.wasClamped,
+    wasClampedToTrip: false,
+    isWeekClosed: weekly.isWeekClosed,
+    isTripClosed: false,
+    tripEndDate: null,
   }
 }
 

@@ -14,13 +14,18 @@ import {
   X,
 } from 'lucide-react'
 import { type EnrichedBet, useNow } from '../hooks/useGroupBets'
-import { getOptionLabel } from '../lib/betUtils'
+import {
+  getOptionLabel,
+  isTripGroup,
+  isTripGroupEnded,
+} from '../lib/betUtils'
 import { isIosDevice } from '../lib/pushNotifications'
 import { buildWhatsAppShareMessage, shareOnWhatsApp } from '../lib/shareUtils'
 import type {
   Bet,
   BetOption,
   Group,
+  GroupMember,
   ReactionEmoji,
   Wager,
 } from '../types/database'
@@ -29,6 +34,7 @@ import { EmpirrarModal } from './EmpirrarModal'
 import { ProofImageModal } from './ProofImageModal'
 import { PushPromptBanner } from './PushPromptBanner'
 import { ResolveBetModal } from './ResolveBetModal'
+import { TripEndedBanner } from './TripEndedBanner'
 
 type FeedSubTab = 'activas' | 'resueltas'
 
@@ -37,6 +43,8 @@ const INSTALL_BANNER_DISMISS_KEY = 'pirra_install_banner_dismissed'
 interface BetsFeedProps {
   bets: EnrichedBet[]
   group: Group
+  rankingMembers: GroupMember[]
+  rankingLoading?: boolean
   memberCount: number | null
   loading: boolean
   refreshing: boolean
@@ -68,6 +76,8 @@ interface BetsFeedProps {
 export function BetsFeed({
   bets,
   group,
+  rankingMembers,
+  rankingLoading = false,
   memberCount,
   loading,
   refreshing,
@@ -88,6 +98,12 @@ export function BetsFeed({
   onInstallApp,
 }: BetsFeedProps) {
   const nowMs = useNow(1000)
+  const isTrip = isTripGroup(group)
+  const tripEnded = isTripGroupEnded(group, nowMs)
+  const unresolvedBetsCount = useMemo(
+    () => bets.filter((item) => item.bet.status !== 'resolved').length,
+    [bets]
+  )
 
   const [installBannerDismissed, setInstallBannerDismissed] = useState<boolean>(
     () => {
@@ -174,7 +190,11 @@ export function BetsFeed({
     amount: number
   ) => {
     if (!hasSpunThisWeek) {
-      onToast?.('🎡 Tira la ruleta semanal primero')
+      onToast?.(
+        isTrip
+          ? '🎡 Tira la ruleta del viaje primero'
+          : '🎡 Tira la ruleta semanal primero'
+      )
       return
     }
     await onPlaceWager(betId, option, amount)
@@ -238,6 +258,21 @@ export function BetsFeed({
 
   return (
     <section className="space-y-4">
+      {/* Banner destacado cuando el viaje ha terminado */}
+      {tripEnded && (
+        <TripEndedBanner
+          group={group}
+          members={rankingMembers}
+          loadingMembers={rankingLoading}
+          unresolvedBetsCount={unresolvedBetsCount}
+          onGoToUnresolved={
+            subTab === 'resueltas' && unresolvedBetsCount > 0
+              ? () => setSubTab('activas')
+              : undefined
+          }
+        />
+      )}
+
       {/* Banner discreto para activar avisos Web Push */}
       <PushPromptBanner userId={userId} />
 
@@ -346,22 +381,32 @@ export function BetsFeed({
           </button>
         </div>
 
-        <button
-          type="button"
-          onClick={() => void onRefetch()}
-          disabled={refreshing}
-          aria-label="Actualizar apuestas"
-          title="Actualizar apuestas"
-          className="w-8 h-8 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-400 hover:text-zinc-200 flex items-center justify-center transition-colors disabled:opacity-50"
-        >
-          <RefreshCw
-            className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin text-lime-400' : ''}`}
-          />
-        </button>
+        <div className="flex items-center gap-1.5">
+          {isTrip && (
+            <span className="inline-flex items-center rounded-full bg-sky-400/15 border border-sky-400/35 px-2 py-1 text-[10px] font-extrabold text-sky-300 leading-none">
+              ✈️ Viaje
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={() => void onRefetch()}
+            disabled={refreshing}
+            aria-label="Actualizar apuestas"
+            title="Actualizar apuestas"
+            className="w-8 h-8 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-400 hover:text-zinc-200 flex items-center justify-center transition-colors disabled:opacity-50"
+          >
+            <RefreshCw
+              className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin text-lime-400' : ''}`}
+            />
+          </button>
+        </div>
       </div>
 
       {/* Lista de tarjetas o estado vacío */}
-      {bets.length === 0 && memberCount === 1 && subTab === 'activas' ? (
+      {bets.length === 0 &&
+      memberCount === 1 &&
+      subTab === 'activas' &&
+      !tripEnded ? (
         <div className="rounded-2xl bg-gradient-to-br from-lime-400/10 via-zinc-900/95 to-zinc-900 border border-lime-400/30 p-5 space-y-4 shadow-lg shadow-black/30">
           <div className="flex items-start gap-3">
             <div className="w-10 h-10 rounded-xl bg-lime-400/15 border border-lime-400/35 flex items-center justify-center shrink-0">
@@ -445,19 +490,23 @@ export function BetsFeed({
           <div className="space-y-1">
             <p className="text-sm font-bold text-zinc-200">
               {subTab === 'activas'
-                ? featuredDailyBet
-                  ? 'No hay más apuestas activas'
-                  : 'No hay apuestas activas todavía'
+                ? tripEnded
+                  ? 'No quedan apuestas abiertas por resolver'
+                  : featuredDailyBet
+                    ? 'No hay más apuestas activas'
+                    : 'No hay apuestas activas todavía'
                 : 'Aún no hay apuestas resueltas'}
             </p>
             <p className="text-xs text-zinc-500 max-w-xs mx-auto">
               {subTab === 'activas'
-                ? 'Lanza un reto rápido al grupo para que tus colegas se empirren.'
+                ? tripEnded
+                  ? 'Todas las apuestas del viaje están cerradas. Revisa la pestaña de Resueltas o el Ranking final.'
+                  : 'Lanza un reto rápido al grupo para que tus colegas se empirren.'
                 : 'Cuando se resuelvan las apuestas del grupo aparecerán aquí con el ganador y la foto de prueba.'}
             </p>
           </div>
 
-          {subTab === 'activas' && onGoToCreate && (
+          {subTab === 'activas' && !tripEnded && onGoToCreate && (
             <button
               type="button"
               onClick={onGoToCreate}
@@ -496,6 +545,7 @@ export function BetsFeed({
           initialOption={modalState.initialOption}
           balance={userBalance}
           hasSpunThisWeek={hasSpunThisWeek}
+          isTrip={isTrip}
           onOpenRoulette={onOpenRoulette}
           onClose={() => setModalState(null)}
           onConfirm={handleConfirmWager}

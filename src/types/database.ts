@@ -6,6 +6,7 @@ export type Json =
   | { [key: string]: Json | undefined }
   | Json[]
 
+export type GroupMode = 'weekly' | 'trip'
 export type BetStatus = 'open' | 'closed' | 'resolved'
 export type BetOption = 'A' | 'B'
 export type ReactionEmoji = '🔥' | '😂' | '💀' | '🤡'
@@ -34,6 +35,8 @@ export type Database = {
           created_by: string
           current_week_start: string
           weekly_stake: string
+          mode: GroupMode
+          trip_ends_at: string | null
           stake_chooser_user_id?: string | null
           stake_chooser_nickname?: string | null
           stake_locked?: boolean
@@ -46,6 +49,8 @@ export type Database = {
           created_by: string
           current_week_start?: string
           weekly_stake?: string
+          mode?: GroupMode
+          trip_ends_at?: string | null
           stake_chooser_user_id?: string | null
           stake_chooser_nickname?: string | null
           stake_locked?: boolean
@@ -58,6 +63,8 @@ export type Database = {
           created_by?: string
           current_week_start?: string
           weekly_stake?: string
+          mode?: GroupMode
+          trip_ends_at?: string | null
           stake_chooser_user_id?: string | null
           stake_chooser_nickname?: string | null
           stake_locked?: boolean
@@ -366,6 +373,8 @@ export type Database = {
         Args: {
           p_name: string
           p_nickname: string
+          p_mode?: GroupMode
+          p_trip_ends_at?: string | null
         }
         Returns: Database['public']['Tables']['groups']['Row']
       }

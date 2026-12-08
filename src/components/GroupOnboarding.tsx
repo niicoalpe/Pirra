@@ -1,6 +1,7 @@
-import { useState, type FormEvent } from 'react'
+import { useMemo, useState, type FormEvent } from 'react'
 import {
   AlertCircle,
+  Check,
   Users,
   KeyRound,
   PlusCircle,
@@ -11,7 +12,9 @@ import {
   Coins,
   Sparkles,
 } from 'lucide-react'
-import type { Group } from '../types/database'
+import { useNow } from '../hooks/useGroupBets'
+import type { CreateGroupOptions } from '../hooks/usePirraSession'
+import type { Group, GroupMode } from '../types/database'
 import { errorMessage } from '../lib/errors'
 
 function mapJoinError(err: unknown): string {
@@ -35,12 +38,94 @@ function mapJoinError(err: unknown): string {
 }
 
 type OnboardingTab = 'create' | 'join'
+type TripDurationPreset = 'sunday' | '3d' | '5d' | 'custom'
+
+function endOfLocalDay(base: Date, addDays: number): Date {
+  return new Date(
+    base.getFullYear(),
+    base.getMonth(),
+    base.getDate() + addDays,
+    23,
+    59,
+    59,
+    0
+  )
+}
+
+function formatLocalInputDate(date: Date): string {
+  const year = date.getFullYear()
+  const month = String(date.getMonth() + 1).padStart(2, '0')
+  const day = String(date.getDate()).padStart(2, '0')
+  return `${year}-${month}-${day}`
+}
+
+function parseLocalInputDateEnd(dateStr: string): Date | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr.trim())
+  if (!match) return null
+  const year = Number(match[1])
+  const month = Number(match[2])
+  const day = Number(match[3])
+  const parsed = new Date(year, month - 1, day, 23, 59, 59, 0)
+  if (
+    parsed.getFullYear() !== year ||
+    parsed.getMonth() !== month - 1 ||
+    parsed.getDate() !== day
+  ) {
+    return null
+  }
+  return parsed
+}
+
+function computeTripEndDate(
+  preset: TripDurationPreset,
+  customDateStr: string,
+  base: Date
+): Date | null {
+  if (preset === 'sunday') {
+    const daysUntilSunday = (7 - base.getDay()) % 7
+    const candidate = endOfLocalDay(base, daysUntilSunday)
+    if (candidate.getTime() <= base.getTime() + 60_000) {
+      return endOfLocalDay(base, 7)
+    }
+    return candidate
+  }
+  if (preset === '3d') {
+    return endOfLocalDay(base, 3)
+  }
+  if (preset === '5d') {
+    return endOfLocalDay(base, 5)
+  }
+  return parseLocalInputDateEnd(customDateStr)
+}
+
+function formatTripClosingConfirmation(target: Date, now: Date): string {
+  const weekday = target
+    .toLocaleDateString('es-ES', { weekday: 'long' })
+    .toLowerCase()
+  const dayNumber = target.getDate()
+  const sameMonth =
+    target.getMonth() === now.getMonth() &&
+    target.getFullYear() === now.getFullYear()
+
+  if (sameMonth) {
+    return `📅 El ranking se cierra el ${weekday} ${dayNumber} a las 23:59`
+  }
+
+  const monthName = target
+    .toLocaleDateString('es-ES', { month: 'long' })
+    .toLowerCase()
+  return `📅 El ranking se cierra el ${weekday} ${dayNumber} de ${monthName} a las 23:59`
+}
 
 interface GroupOnboardingProps {
   initialInviteCode: string | null
   defaultNickname?: string
   userEmail?: string
-  onCreateGroup: (name: string, nickname: string) => Promise<Group>
+  onCreateGroup: (
+    name: string,
+    nickname: string,
+    options?: CreateGroupOptions
+  ) => Promise<Group>
   onJoinGroup: (inviteCode: string, nickname: string) => Promise<Group>
   onSignOut?: () => Promise<void>
   isModal?: boolean
@@ -61,10 +146,44 @@ export function GroupOnboarding({
     initialInviteCode ? 'join' : 'create'
   )
   const [groupName, setGroupName] = useState('')
+  const [groupMode, setGroupMode] = useState<GroupMode>('weekly')
+  const [tripPreset, setTripPreset] = useState<TripDurationPreset>(() => {
+    const day = new Date().getDay()
+    const isWeekend = day === 0 || day === 6
+    return isWeekend ? '3d' : 'sunday'
+  })
+  const [customDateStr, setCustomDateStr] = useState<string>(() =>
+    formatLocalInputDate(endOfLocalDay(new Date(), 7))
+  )
   const [inviteCode, setInviteCode] = useState(initialInviteCode ?? '')
   const [nickname, setNickname] = useState(defaultNickname)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+
+  const nowMs = useNow(30_000)
+
+  const { minCustomDateStr, maxCustomDateStr, minCustomEndMs, maxCustomEndMs } =
+    useMemo(() => {
+      const now = new Date(nowMs)
+      const minDate = endOfLocalDay(now, 1)
+      const maxDate = endOfLocalDay(now, 30)
+      return {
+        minCustomDateStr: formatLocalInputDate(minDate),
+        maxCustomDateStr: formatLocalInputDate(maxDate),
+        minCustomEndMs: minDate.getTime(),
+        maxCustomEndMs: maxDate.getTime(),
+      }
+    }, [nowMs])
+
+  const previewTripEndDate = useMemo(() => {
+    const now = new Date(nowMs)
+    return computeTripEndDate(tripPreset, customDateStr, now)
+  }, [tripPreset, customDateStr, nowMs])
+
+  const liveTripConfirmation = useMemo(() => {
+    if (!previewTripEndDate) return null
+    return formatTripClosingConfirmation(previewTripEndDate, new Date(nowMs))
+  }, [previewTripEndDate, nowMs])
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
@@ -82,14 +201,45 @@ export function GroupOnboarding({
         setError('Escribe un nombre para tu grupo.')
         return
       }
+
+      let tripEndsAtIso: string | null = null
+      if (groupMode === 'trip') {
+        const freshNow = new Date()
+        const resolvedEnd = computeTripEndDate(
+          tripPreset,
+          customDateStr,
+          freshNow
+        )
+        if (!resolvedEnd || resolvedEnd.getTime() <= freshNow.getTime()) {
+          setError('Elige una fecha válida en el futuro para cerrar el viaje.')
+          return
+        }
+        if (tripPreset === 'custom') {
+          if (
+            resolvedEnd.getTime() < minCustomEndMs ||
+            resolvedEnd.getTime() > maxCustomEndMs
+          ) {
+            setError(
+              'La fecha personalizada debe estar entre mañana y 30 días vista.'
+            )
+            return
+          }
+        }
+        tripEndsAtIso = resolvedEnd.toISOString()
+      }
+
       setLoading(true)
       try {
-        await onCreateGroup(trimmedName, trimmedNickname)
+        await onCreateGroup(
+          trimmedName,
+          trimmedNickname,
+          groupMode === 'trip'
+            ? { mode: 'trip', tripEndsAt: tripEndsAtIso }
+            : { mode: 'weekly', tripEndsAt: null }
+        )
         onClose?.()
       } catch (err) {
-        setError(
-          errorMessage(err, 'No se pudo crear el grupo.')
-        )
+        setError(errorMessage(err, 'No se pudo crear el grupo.'))
       } finally {
         setLoading(false)
       }
@@ -116,8 +266,18 @@ export function GroupOnboarding({
     setError(null)
   }
 
+  const tripQuickOptions: readonly {
+    id: TripDurationPreset
+    label: string
+  }[] = [
+    { id: 'sunday', label: 'Este domingo' },
+    { id: '3d', label: '3 días' },
+    { id: '5d', label: '5 días' },
+    { id: 'custom', label: 'Otra fecha' },
+  ]
+
   const card = (
-    <div className="w-full max-w-md space-y-5">
+    <div className="w-full max-w-md space-y-5 my-auto">
       {!isModal && (
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2.5">
@@ -222,31 +382,209 @@ export function GroupOnboarding({
 
         <form onSubmit={handleSubmit} className="space-y-4">
           {tab === 'create' ? (
-            <div className="space-y-1.5">
-              <label
-                htmlFor="group-name"
-                className="block text-xs font-semibold text-zinc-300"
-              >
-                Nombre del grupo
-              </label>
-              <div className="relative">
-                <Users className="w-4 h-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                <input
-                  id="group-name"
-                  type="text"
-                  required
-                  maxLength={40}
-                  value={groupName}
-                  onChange={(e) => setGroupName(e.target.value)}
-                  placeholder="Ej: Los de siempre"
-                  className="w-full rounded-xl bg-zinc-950 border border-zinc-800 pl-10 pr-3.5 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-lime-400/60"
-                />
+            <>
+              {/* Selector de tipo de grupo: Semanal vs Viaje / Finde */}
+              <div className="space-y-2">
+                <span className="block text-xs font-semibold text-zinc-300">
+                  Tipo de grupo
+                </span>
+
+                <div
+                  role="radiogroup"
+                  aria-label="Tipo de grupo"
+                  className="grid grid-cols-2 gap-2.5"
+                >
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={groupMode === 'weekly'}
+                    disabled={loading}
+                    onClick={() => {
+                      setGroupMode('weekly')
+                      setError(null)
+                    }}
+                    className={`relative rounded-2xl border p-3.5 text-left transition-all flex flex-col justify-between gap-2 ${
+                      groupMode === 'weekly'
+                        ? 'bg-lime-400/15 border-lime-400 shadow-[0_0_20px_rgba(163,230,53,0.16)]'
+                        : 'bg-zinc-950/90 border-zinc-800 hover:border-zinc-700'
+                    } disabled:opacity-60`}
+                  >
+                    <div className="flex items-center justify-between gap-1.5 w-full">
+                      <span
+                        className={`text-sm font-black tracking-tight ${
+                          groupMode === 'weekly'
+                            ? 'text-lime-200'
+                            : 'text-zinc-100'
+                        }`}
+                      >
+                        🔄 Semanal
+                      </span>
+                      {groupMode === 'weekly' && (
+                        <span className="w-4 h-4 rounded-full bg-lime-400 text-zinc-950 flex items-center justify-center shrink-0">
+                          <Check className="w-3 h-3 stroke-[3]" />
+                        </span>
+                      )}
+                    </div>
+                    <p
+                      className={`text-[11px] leading-snug ${
+                        groupMode === 'weekly'
+                          ? 'text-lime-100/85 font-medium'
+                          : 'text-zinc-400'
+                      }`}
+                    >
+                      Para el día a día · Reset cada lunes
+                    </p>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={groupMode === 'trip'}
+                    disabled={loading}
+                    onClick={() => {
+                      setGroupMode('trip')
+                      setError(null)
+                    }}
+                    className={`relative rounded-2xl border p-3.5 text-left transition-all flex flex-col justify-between gap-2 ${
+                      groupMode === 'trip'
+                        ? 'bg-sky-400/15 border-sky-400 shadow-[0_0_20px_rgba(56,189,248,0.16)]'
+                        : 'bg-zinc-950/90 border-zinc-800 hover:border-zinc-700'
+                    } disabled:opacity-60`}
+                  >
+                    <div className="flex items-center justify-between gap-1.5 w-full">
+                      <span
+                        className={`text-sm font-black tracking-tight ${
+                          groupMode === 'trip'
+                            ? 'text-sky-200'
+                            : 'text-zinc-100'
+                        }`}
+                      >
+                        ✈️ Viaje / Finde
+                      </span>
+                      {groupMode === 'trip' && (
+                        <span className="w-4 h-4 rounded-full bg-sky-400 text-zinc-950 flex items-center justify-center shrink-0">
+                          <Check className="w-3 h-3 stroke-[3]" />
+                        </span>
+                      )}
+                    </div>
+                    <p
+                      className={`text-[11px] leading-snug ${
+                        groupMode === 'trip'
+                          ? 'text-sky-100/85 font-medium'
+                          : 'text-zinc-400'
+                      }`}
+                    >
+                      Sin reset el lunes · Acaba cuando volváis
+                    </p>
+                  </button>
+                </div>
               </div>
-              <p className="text-[11px] text-zinc-500 flex items-center gap-1 pt-0.5">
-                <Coins className="w-3 h-3 text-lime-400" />
-                Empiezas con 1.000 monedas y generamos tu código de invitación.
-              </p>
-            </div>
+
+              {/* Desplegable 1-toque de duración del viaje */}
+              {groupMode === 'trip' && (
+                <div className="rounded-2xl bg-zinc-950/90 border border-sky-400/25 p-3.5 space-y-3">
+                  <span className="block text-xs font-semibold text-zinc-200">
+                    ¿Cuándo acaba el viaje?
+                  </span>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    {tripQuickOptions.map((opt) => {
+                      const selected = tripPreset === opt.id
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          disabled={loading}
+                          onClick={() => {
+                            setTripPreset(opt.id)
+                            if (opt.id === 'custom' && !customDateStr) {
+                              setCustomDateStr(minCustomDateStr)
+                            }
+                            setError(null)
+                          }}
+                          className={`py-2 px-2.5 rounded-xl text-xs font-extrabold border transition-all active:scale-[0.98] ${
+                            selected
+                              ? 'bg-sky-400/20 border-sky-400 text-sky-200 shadow-[0_0_14px_rgba(56,189,248,0.16)]'
+                              : 'bg-zinc-900 border-zinc-800 text-zinc-300 hover:border-zinc-700 hover:text-zinc-100'
+                          } disabled:opacity-50`}
+                        >
+                          {opt.label}
+                        </button>
+                      )
+                    })}
+                  </div>
+
+                  {tripPreset === 'custom' && (
+                    <div className="space-y-1">
+                      <label
+                        htmlFor="trip-end-date"
+                        className="block text-[11px] font-semibold text-zinc-400"
+                      >
+                        Día de vuelta (entre mañana y 30 días)
+                      </label>
+                      <input
+                        id="trip-end-date"
+                        type="date"
+                        required
+                        min={minCustomDateStr}
+                        max={maxCustomDateStr}
+                        value={customDateStr}
+                        disabled={loading}
+                        onChange={(e) => {
+                          setCustomDateStr(e.target.value)
+                          setError(null)
+                        }}
+                        style={{ colorScheme: 'dark' }}
+                        className="w-full rounded-xl bg-zinc-900 border border-zinc-700 focus:border-sky-400 px-3 py-2 text-sm font-semibold text-zinc-100 focus:outline-none"
+                      />
+                    </div>
+                  )}
+
+                  {liveTripConfirmation && (
+                    <div
+                      role="status"
+                      aria-live="polite"
+                      className="rounded-xl bg-sky-400/10 border border-sky-400/25 px-3 py-2 text-xs font-bold text-sky-200"
+                    >
+                      {liveTripConfirmation}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="group-name"
+                  className="block text-xs font-semibold text-zinc-300"
+                >
+                  Nombre del grupo
+                </label>
+                <div className="relative">
+                  <Users className="w-4 h-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    id="group-name"
+                    type="text"
+                    required
+                    maxLength={40}
+                    value={groupName}
+                    onChange={(e) => setGroupName(e.target.value)}
+                    placeholder={
+                      groupMode === 'trip'
+                        ? 'Ej: Finde en Granada 🍻'
+                        : 'Ej: Los de siempre'
+                    }
+                    className="w-full rounded-xl bg-zinc-950 border border-zinc-800 pl-10 pr-3.5 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-lime-400/60"
+                  />
+                </div>
+                <p className="text-[11px] text-zinc-500 flex items-center gap-1 pt-0.5">
+                  <Coins className="w-3 h-3 text-lime-400 shrink-0" />
+                  <span>
+                    Empiezas con 1.000 monedas y generamos tu código de
+                    invitación.
+                  </span>
+                </p>
+              </div>
+            </>
           ) : (
             <div className="space-y-1.5">
               <label
@@ -346,7 +684,12 @@ export function GroupOnboarding({
       <div
         role="dialog"
         aria-modal="true"
-        className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center px-4 py-6"
+        className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm overflow-y-auto flex justify-center px-4 py-6"
+        onClick={(e) => {
+          if (e.target === e.currentTarget && !loading) {
+            onClose?.()
+          }
+        }}
       >
         {card}
       </div>
