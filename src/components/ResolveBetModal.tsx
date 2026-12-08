@@ -31,8 +31,10 @@ export function ResolveBetModal({
   const [proofFile, setProofFile] = useState<File | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [showPhotoMenu, setShowPhotoMenu] = useState(false)
 
-  const fileInputRef = useRef<HTMLInputElement | null>(null)
+  const cameraInputRef = useRef<HTMLInputElement | null>(null)
+  const galleryInputRef = useRef<HTMLInputElement | null>(null)
 
   const previewUrl = useMemo(
     () => (proofFile ? URL.createObjectURL(proofFile) : null),
@@ -58,12 +60,13 @@ export function ResolveBetModal({
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const selected = e.target.files?.[0] ?? null
+    e.target.value = ''
+    setShowPhotoMenu(false)
     setError(null)
     if (!selected) return
 
     if (!selected.type.startsWith('image/')) {
       setError('Selecciona un archivo de imagen válido')
-      e.target.value = ''
       return
     }
 
@@ -72,8 +75,12 @@ export function ResolveBetModal({
 
   const handleClearPhoto = () => {
     setProofFile(null)
-    if (fileInputRef.current) {
-      fileInputRef.current.value = ''
+    setShowPhotoMenu(false)
+    if (cameraInputRef.current) {
+      cameraInputRef.current.value = ''
+    }
+    if (galleryInputRef.current) {
+      galleryInputRef.current.value = ''
     }
   }
 
@@ -229,13 +236,21 @@ export function ResolveBetModal({
             </div>
 
             <input
-              ref={fileInputRef}
-              id="resolve-proof-input"
+              ref={cameraInputRef}
+              type="file"
+              accept="image/*"
+              capture="environment"
+              disabled={submitting}
+              onChange={handleFileChange}
+              className="hidden"
+            />
+            <input
+              ref={galleryInputRef}
               type="file"
               accept="image/*"
               disabled={submitting}
               onChange={handleFileChange}
-              className="sr-only"
+              className="hidden"
             />
 
             {previewUrl && proofFile ? (
@@ -257,14 +272,14 @@ export function ResolveBetModal({
                     </p>
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">
-                    <label
-                      htmlFor="resolve-proof-input"
-                      className={`px-2.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-[11px] font-bold text-zinc-200 cursor-pointer transition-colors ${
-                        submitting ? 'pointer-events-none opacity-50' : ''
-                      }`}
+                    <button
+                      type="button"
+                      disabled={submitting}
+                      onClick={() => setShowPhotoMenu((prev) => !prev)}
+                      className="px-2.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-[11px] font-bold text-zinc-200 transition-colors disabled:opacity-50"
                     >
                       Cambiar
-                    </label>
+                    </button>
                     <button
                       type="button"
                       disabled={submitting}
@@ -278,11 +293,11 @@ export function ResolveBetModal({
                 </div>
               </div>
             ) : (
-              <label
-                htmlFor="resolve-proof-input"
-                className={`flex flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-zinc-700/90 hover:border-lime-400/50 bg-zinc-950/70 hover:bg-zinc-950 px-4 py-5 text-center cursor-pointer transition-colors ${
-                  submitting ? 'pointer-events-none opacity-50' : ''
-                }`}
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => setShowPhotoMenu((prev) => !prev)}
+                className="w-full flex flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-zinc-700/90 hover:border-lime-400/50 bg-zinc-950/70 hover:bg-zinc-950 px-4 py-5 text-center transition-colors disabled:opacity-50"
               >
                 <span className="w-10 h-10 rounded-xl bg-zinc-900 border border-zinc-800 flex items-center justify-center text-lime-400">
                   <Camera className="w-5 h-5" />
@@ -295,7 +310,36 @@ export function ResolveBetModal({
                     Se comprime automáticamente a máx. 1080px antes de subir
                   </p>
                 </div>
-              </label>
+              </button>
+            )}
+
+            {showPhotoMenu && (
+              <div className="grid grid-cols-2 gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => {
+                    setShowPhotoMenu(false)
+                    cameraInputRef.current?.click()
+                  }}
+                  className="flex items-center justify-center gap-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 border border-zinc-700/80 px-3 py-2.5 text-xs font-bold text-zinc-100 transition-colors disabled:opacity-50"
+                >
+                  <span>📷</span>
+                  <span>Hacer foto</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => {
+                    setShowPhotoMenu(false)
+                    galleryInputRef.current?.click()
+                  }}
+                  className="flex items-center justify-center gap-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 border border-zinc-700/80 px-3 py-2.5 text-xs font-bold text-zinc-100 transition-colors disabled:opacity-50"
+                >
+                  <span>🖼️</span>
+                  <span>Galería</span>
+                </button>
+              </div>
             )}
           </div>
 

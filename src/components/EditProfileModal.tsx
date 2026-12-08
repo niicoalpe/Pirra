@@ -44,7 +44,9 @@ export function EditProfileModal({
   const [previewUrl, setPreviewUrl] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const fileInputRef = useRef<HTMLInputElement>(null)
+  const [showPhotoMenu, setShowPhotoMenu] = useState(false)
+  const cameraInputRef = useRef<HTMLInputElement>(null)
+  const galleryInputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -72,6 +74,7 @@ export function EditProfileModal({
   const handleSelectPhoto = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
     e.target.value = ''
+    setShowPhotoMenu(false)
     if (!file) return
 
     if (!file.type.startsWith('image/')) {
@@ -95,6 +98,13 @@ export function EditProfileModal({
     setPendingFile(null)
     setPreviewUrl(null)
     setAvatarUrl(null)
+    setShowPhotoMenu(false)
+    if (cameraInputRef.current) {
+      cameraInputRef.current.value = ''
+    }
+    if (galleryInputRef.current) {
+      galleryInputRef.current.value = ''
+    }
     setError(null)
   }
 
@@ -240,7 +250,16 @@ export function EditProfileModal({
 
             <div className="flex items-center gap-2">
               <input
-                ref={fileInputRef}
+                ref={cameraInputRef}
+                type="file"
+                accept="image/*"
+                capture="user"
+                onChange={handleSelectPhoto}
+                disabled={submitting}
+                className="hidden"
+              />
+              <input
+                ref={galleryInputRef}
                 type="file"
                 accept="image/*"
                 onChange={handleSelectPhoto}
@@ -249,7 +268,7 @@ export function EditProfileModal({
               />
               <button
                 type="button"
-                onClick={() => fileInputRef.current?.click()}
+                onClick={() => setShowPhotoMenu((prev) => !prev)}
                 disabled={submitting}
                 className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 border border-zinc-700/80 px-3 py-2 text-xs font-bold text-zinc-100 transition-colors disabled:opacity-50"
               >
@@ -269,6 +288,35 @@ export function EditProfileModal({
                 </button>
               )}
             </div>
+
+            {showPhotoMenu && (
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => {
+                    setShowPhotoMenu(false)
+                    cameraInputRef.current?.click()
+                  }}
+                  className="flex items-center justify-center gap-1.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 border border-zinc-700/80 px-3 py-2 text-xs font-bold text-zinc-100 transition-colors disabled:opacity-50"
+                >
+                  <span>📷</span>
+                  <span>Hacer foto</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => {
+                    setShowPhotoMenu(false)
+                    galleryInputRef.current?.click()
+                  }}
+                  className="flex items-center justify-center gap-1.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 border border-zinc-700/80 px-3 py-2 text-xs font-bold text-zinc-100 transition-colors disabled:opacity-50"
+                >
+                  <span>🖼️</span>
+                  <span>Galería</span>
+                </button>
+              </div>
+            )}
           </div>
 
           {/* Campo apodo */}
