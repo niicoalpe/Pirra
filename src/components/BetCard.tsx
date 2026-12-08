@@ -190,7 +190,7 @@ export function BetCard({
               </p>
               {resolverNickname && (
                 <p className="text-[11px] font-semibold text-lime-400/90 truncate mt-0.5">
-                  Resuelta por @{resolverNickname.replace(/^@+/, '')}
+                  Sentenciada por @{resolverNickname.replace(/^@+/, '')}
                 </p>
               )}
             </div>
@@ -243,7 +243,7 @@ export function BetCard({
                   <TrendingUp className="w-4 h-4 text-emerald-400 shrink-0" />
                   <div className="min-w-0">
                     <p className="text-xs font-black text-emerald-300">
-                      Ganaste +{stats.resolution.net.toLocaleString('es-ES')} 🪙
+                      💰 A la saca (+{stats.resolution.net.toLocaleString('es-ES')} 🪙)
                     </p>
                     <p className="text-[11px] text-emerald-300/75">
                       Apostaste {stats.resolution.staked.toLocaleString('es-ES')}{' '}
@@ -261,8 +261,7 @@ export function BetCard({
                   <TrendingDown className="w-4 h-4 text-rose-400 shrink-0" />
                   <div className="min-w-0">
                     <p className="text-xs font-black text-rose-300">
-                      Perdiste{' '}
-                      {stats.resolution.net.toLocaleString('es-ES')} 🪙
+                      💸 Palmaste ({stats.resolution.net.toLocaleString('es-ES')} 🪙)
                     </p>
                     {myWager && (
                       <p className="text-[11px] text-rose-300/75 truncate">
@@ -404,8 +403,8 @@ export function BetCard({
                         )}
                       </span>
                       {isTopBettor && (
-                        <span className="inline-flex items-center gap-0.5 text-[10px] font-black text-amber-300 bg-amber-400/15 border border-amber-400/35 px-1.5 py-0.5 rounded-md shrink-0">
-                          🐋 Top
+                        <span className="inline-flex items-center gap-0.5 text-[10px] font-black text-amber-300 bg-amber-400/15 border border-amber-400/35 px-1.5 py-0.5 rounded-md shrink-0 whitespace-nowrap">
+                          🦍 Va muy duro
                         </span>
                       )}
                     </div>
@@ -773,8 +772,8 @@ export function BetCard({
                         )}
                       </span>
                       {isTopBettor && (
-                        <span className="inline-flex items-center gap-0.5 text-[10px] font-black text-amber-300 bg-amber-400/15 border border-amber-400/35 px-1.5 py-0.5 rounded-md shrink-0">
-                          🐋 Top
+                        <span className="inline-flex items-center gap-0.5 text-[10px] font-black text-amber-300 bg-amber-400/15 border border-amber-400/35 px-1.5 py-0.5 rounded-md shrink-0 whitespace-nowrap">
+                          🦍 Va muy duro
                         </span>
                       )}
                     </div>

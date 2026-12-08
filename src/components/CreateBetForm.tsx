@@ -288,8 +288,8 @@ export function CreateBetForm({
           isTrip={isTrip}
           description={
             isTrip
-              ? 'Antes de crear tu primera apuesta del viaje, gira la ruleta del viaje para descubrir quién elige el castigo.'
-              : 'Antes de crear tu primera apuesta de la semana, gira la ruleta para descubrir quién elige el castigo.'
+              ? 'Antes de crear tu primera apuesta del viaje, gira la ruleta del viaje para descubrir quién dicta La Sentencia.'
+              : 'Antes de crear tu primera apuesta de la semana, gira la ruleta para descubrir quién dicta La Sentencia.'
           }
           onOpenRoulette={onOpenRoulette}
         />

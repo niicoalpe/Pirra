@@ -73,8 +73,8 @@ export function TripEndedBanner({
           >
             {/* 1º Ganador */}
             <div className="rounded-2xl bg-lime-400/10 border border-lime-400/30 p-3 space-y-2 min-w-0">
-              <span className="inline-flex items-center gap-1 text-[10px] font-black uppercase tracking-wider text-lime-300">
-                👑 Ganador (1º)
+              <span className="inline-flex items-center gap-1 text-[10px] font-black uppercase tracking-wider text-lime-300 whitespace-nowrap">
+                👑 Capo (1º)
               </span>
               <div className="flex items-center gap-2 min-w-0">
                 <MemberAvatar
@@ -98,8 +98,8 @@ export function TripEndedBanner({
             {/* Último · Castigo */}
             {loser && (
               <div className="rounded-2xl bg-rose-500/10 border border-rose-500/30 p-3 space-y-2 min-w-0">
-                <span className="inline-flex items-center gap-1 text-[10px] font-black uppercase tracking-wider text-rose-300">
-                  💀 Castigo (último)
+                <span className="inline-flex items-center gap-1 text-[10px] font-black uppercase tracking-wider text-rose-300 whitespace-nowrap">
+                  🍺 Paga-rondas (último)
                 </span>
                 <div className="flex items-center gap-2 min-w-0">
                   <MemberAvatar
@@ -130,7 +130,7 @@ export function TripEndedBanner({
                 <span className="font-bold text-rose-300">
                   @{loser.nickname}
                 </span>{' '}
-                cumple el pacto:{' '}
+                cumple La Sentencia:{' '}
                 <span className="font-bold text-zinc-100">
                   {group.weekly_stake}
                 </span>

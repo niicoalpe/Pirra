@@ -224,9 +224,8 @@ export function ResolveBetModal({
           <div className="space-y-2">
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
-                Prueba fotográfica
+                📸 Pruebas del delito (opcional)
               </span>
-              <span className="text-[11px] text-zinc-500">Opcional</span>
             </div>
 
             <input

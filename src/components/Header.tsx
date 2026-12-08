@@ -302,7 +302,7 @@ export function Header({
                 >
                   <Dices className="w-3.5 h-3.5 text-lime-400" />
                   <span>
-                    {isTrip ? 'Ruleta del viaje' : 'Ruleta del castigo'}
+                    {isTrip ? 'Ruleta del viaje' : 'Ruleta de La Sentencia'}
                   </span>
                 </button>
               )}

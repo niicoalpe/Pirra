@@ -744,7 +744,7 @@ function renderWeeklyPodiumStory(
   ctx.stroke()
   ctx.restore()
 
-  drawPill(ctx, contentX + 46, cursorY + 40, '👑  LÍDER', {
+  drawPill(ctx, contentX + 46, cursorY + 40, '👑  CAPO', {
     font: `900 24px ${FONT_FAMILY}`,
     textColor: '#09090b',
     bgColor: '#a3e635',
@@ -775,7 +775,7 @@ function renderWeeklyPodiumStory(
   } else {
     ctx.font = `700 38px ${FONT_FAMILY}`
     ctx.fillStyle = '#a1a1aa'
-    ctx.fillText('Sin líder todavía', contentX + 46, cursorY + 144)
+    ctx.fillText('Sin capo todavía', contentX + 46, cursorY + 144)
   }
   ctx.restore()
 
@@ -807,7 +807,7 @@ function renderWeeklyPodiumStory(
   ctx.stroke()
   ctx.restore()
 
-  drawPill(ctx, contentX + 46, cursorY + 40, '💀  ARRUINADO', {
+  drawPill(ctx, contentX + 46, cursorY + 40, '🍺  PAGA-RONDAS', {
     font: `900 24px ${FONT_FAMILY}`,
     textColor: '#ffe4e6',
     bgColor: 'rgba(244, 63, 94, 0.25)',
@@ -879,7 +879,9 @@ function renderWeeklyPodiumStory(
   ctx.font = `900 24px ${FONT_FAMILY}`
   ctx.fillStyle = '#a3e635'
   ctx.fillText(
-    payload.isTrip ? '🤝  EL PACTO DEL VIAJE' : '🤝  EL PACTO SEMANAL',
+    payload.isTrip
+      ? '🤝  LA SENTENCIA DEL VIAJE'
+      : '🤝  LA SENTENCIA DE ESTA SEMANA',
     contentX + 68,
     cursorY + 46
   )

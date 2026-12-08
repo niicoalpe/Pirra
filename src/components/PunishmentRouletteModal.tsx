@@ -682,7 +682,7 @@ export function PunishmentRouletteModal({
                 id="roulette-modal-title"
                 className="text-lg font-black tracking-tight text-zinc-50"
               >
-                {isTrip ? 'Ruleta del viaje' : 'Ruleta del castigo'}
+                {isTrip ? 'Ruleta del viaje' : 'Ruleta de La Sentencia'}
               </h2>
             </div>
             <p className="text-xs text-zinc-400 mt-1 truncate">
@@ -970,10 +970,7 @@ export function PunishmentRouletteModal({
                     <span>Girando la ruleta...</span>
                   </>
                 ) : (
-                  <>
-                    <Dices className="w-4 h-4 stroke-[2.5]" />
-                    <span>¡Girar ruleta!</span>
-                  </>
+                  <span>🎰 Dictar sentencia</span>
                 )}
               </button>
             )}
@@ -1013,7 +1010,7 @@ export function PunishmentRouletteModal({
                     </span>
                   </span>
                   <p className="text-sm sm:text-base font-black text-zinc-50 leading-snug mt-1">
-                    ¡Le ha tocado decidir el castigo a {revealedChooserName}!
+                    ¡Le ha tocado dictar La Sentencia a {revealedChooserName}!
                   </p>
                 </div>
               </div>
@@ -1021,15 +1018,15 @@ export function PunishmentRouletteModal({
               <p className="text-xs text-zinc-300 leading-relaxed">
                 {isStakeLocked
                   ? isTrip
-                    ? `El castigo del viaje ya ha sido fijado por @${revealedChooserName} y no se puede cambiar.`
-                    : `El castigo de esta semana ya ha sido fijado por @${revealedChooserName} y no se puede cambiar.`
+                    ? `La Sentencia del viaje ya ha sido fijada por @${revealedChooserName} y no se puede cambiar.`
+                    : `La Sentencia de esta semana ya ha sido fijada por @${revealedChooserName} y no se puede cambiar.`
                   : revealedIsCurrentUserChosen
                     ? isTrip
-                      ? '🔥 ¡Te toca mandar a ti! Elige una idea rápida o escribe el castigo para el último de este viaje.'
-                      : '🔥 ¡Te toca mandar a ti! Elige una idea rápida o escribe el castigo para el último de esta semana.'
+                      ? '🔥 ¡Te toca mandar a ti! Elige una idea rápida o escribe La Sentencia para el último de este viaje.'
+                      : '🔥 ¡Te toca mandar a ti! Elige una idea rápida o escribe La Sentencia para el último de esta semana.'
                     : isTrip
-                      ? `Solo ${revealedChooserName} puede elegir el castigo de este viaje`
-                      : `Solo ${revealedChooserName} puede elegir el castigo de esta semana`}
+                      ? `Solo ${revealedChooserName} puede elegir La Sentencia de este viaje`
+                      : `Solo ${revealedChooserName} puede elegir La Sentencia de esta semana`}
               </p>
             </div>
           )}
@@ -1041,7 +1038,7 @@ export function PunishmentRouletteModal({
                 <div className="rounded-2xl bg-zinc-950/90 border border-zinc-800 p-4 space-y-3">
                   <div className="flex items-center justify-between gap-2">
                     <span className="inline-flex items-center gap-1 rounded-full bg-zinc-900 border border-zinc-700 px-2.5 py-1 text-[11px] font-bold text-zinc-200">
-                      🔒 Castigo fijado
+                      🔒 Sentencia fijada
                     </span>
                     <span className="text-[11px] text-zinc-500 truncate">
                       Por @{revealedChooserName}
@@ -1051,8 +1048,8 @@ export function PunishmentRouletteModal({
                   <div className="rounded-xl bg-zinc-900/90 border border-zinc-800 px-3.5 py-2.5">
                     <p className="text-[10px] font-bold uppercase tracking-wider text-zinc-500">
                       {isTrip
-                        ? 'Castigo del viaje definitivo'
-                        : 'Castigo semanal definitivo'}
+                        ? 'La Sentencia del viaje definitiva'
+                        : 'La Sentencia de esta semana definitiva'}
                     </p>
                     <p className="text-sm font-bold text-zinc-100 mt-0.5 break-words">
                       {group.weekly_stake}
@@ -1070,7 +1067,7 @@ export function PunishmentRouletteModal({
                         htmlFor="roulette-stake-input"
                         className="text-xs font-extrabold uppercase tracking-wider text-lime-400"
                       >
-                        {`Castigo elegido por @${revealedChooserName}`}
+                        {`La Sentencia elegida por @${revealedChooserName}`}
                       </label>
                       <p className="text-[11px] text-zinc-500 mt-0.5">
                         {isTrip
@@ -1117,7 +1114,7 @@ export function PunishmentRouletteModal({
                   <div className="space-y-1.5">
                     <div className="flex items-center justify-between">
                       <span className="text-[11px] font-semibold text-zinc-400">
-                        O escribe vuestro propio castigo
+                        O escribe vuestra propia Sentencia
                       </span>
                       <span className="text-[11px] text-zinc-500 tabular-nums">
                         {stakeDraft.trim().length}/100
@@ -1155,12 +1152,12 @@ export function PunishmentRouletteModal({
                     {savingStake ? (
                       <>
                         <Loader2 className="w-4 h-4 animate-spin" />
-                        <span>Guardando pacto...</span>
+                        <span>Guardando Sentencia...</span>
                       </>
                     ) : (
                       <>
                         <Check className="w-4 h-4 stroke-[2.5]" />
-                        <span>Guardar como pacto activo</span>
+                        <span>Fijar La Sentencia</span>
                       </>
                     )}
                   </button>
@@ -1174,8 +1171,8 @@ export function PunishmentRouletteModal({
                     <div className="min-w-0">
                       <p className="text-xs font-extrabold text-zinc-100 leading-snug">
                         {isTrip
-                          ? `Solo ${revealedChooserName} puede elegir el castigo de este viaje`
-                          : `Solo ${revealedChooserName} puede elegir el castigo de esta semana`}
+                          ? `Solo ${revealedChooserName} puede elegir La Sentencia de este viaje`
+                          : `Solo ${revealedChooserName} puede elegir La Sentencia de esta semana`}
                       </p>
                       <p className="text-[11px] text-zinc-400 mt-0.5 leading-relaxed">
                         En cuanto lo guarde, se actualizará para todo el grupo y
@@ -1187,8 +1184,8 @@ export function PunishmentRouletteModal({
                   <div className="rounded-xl bg-zinc-900/90 border border-zinc-800 px-3.5 py-2.5">
                     <p className="text-[10px] font-bold uppercase tracking-wider text-zinc-500">
                       {isTrip
-                        ? 'Castigo del viaje actual'
-                        : 'Castigo semanal actual'}
+                        ? 'La Sentencia del viaje actual'
+                        : 'La Sentencia de esta semana'}
                     </p>
                     <p className="text-sm font-bold text-zinc-100 mt-0.5 break-words">
                       {group.weekly_stake}
@@ -1200,8 +1197,8 @@ export function PunishmentRouletteModal({
               <div className="rounded-2xl bg-zinc-950/90 border border-zinc-800 p-4 space-y-2.5">
                 <p className="text-xs font-semibold text-zinc-300 leading-relaxed">
                   {isTrip
-                    ? '🎲 Gira la ruleta del viaje para sortear quién tendrá permiso exclusivo para fijar el castigo del grupo.'
-                    : '🎲 Gira la ruleta para sortear quién tendrá permiso exclusivo para fijar el castigo semanal del grupo.'}
+                    ? '🎲 Gira la ruleta del viaje para sortear quién tendrá permiso exclusivo para fijar La Sentencia del grupo.'
+                    : '🎲 Gira la ruleta para sortear quién tendrá permiso exclusivo para fijar La Sentencia de esta semana.'}
                 </p>
                 <div className="rounded-xl bg-zinc-900/90 border border-zinc-800 px-3.5 py-2.5">
                   <p className="text-[10px] font-bold uppercase tracking-wider text-zinc-500">
@@ -1313,8 +1310,7 @@ export function PunishmentRouletteModal({
                 }}
                 className="flex-1 rounded-xl bg-lime-400 hover:bg-lime-300 active:scale-[0.99] text-zinc-950 font-black text-xs sm:text-sm py-2.5 px-4 flex items-center justify-center gap-1.5 transition-all shadow-[0_4px_16px_rgba(163,230,53,0.28)]"
               >
-                <Dices className="w-4 h-4 stroke-[2.5] shrink-0" />
-                <span>Sí, girar ruleta</span>
+                <span>🎰 Sí, dictar sentencia</span>
               </button>
             </div>
           </div>

@@ -139,8 +139,8 @@ export function EmpirrarModal({
               isTrip={isTrip}
               description={
                 isTrip
-                  ? 'Antes de empirrarte en este viaje, gira la ruleta del viaje para descubrir quién elige el castigo.'
-                  : 'Antes de empirrarte esta semana, gira la ruleta para descubrir quién elige el castigo.'
+                  ? 'Antes de empirrarte en este viaje, gira la ruleta del viaje para descubrir quién dicta La Sentencia.'
+                  : 'Antes de empirrarte esta semana, gira la ruleta para descubrir quién dicta La Sentencia.'
               }
               onOpenRoulette={() => {
                 onClose()
@@ -279,7 +279,7 @@ export function EmpirrarModal({
                         : 'bg-zinc-950 border-zinc-800 text-amber-400 hover:border-amber-400/50'
                     } disabled:opacity-35`}
                   >
-                    All-in
+                    🔥 All-in
                   </button>
                 </div>
 
@@ -338,7 +338,7 @@ export function EmpirrarModal({
               </>
             ) : (
               <span>
-                Empírrate {amount.toLocaleString('es-ES')} 🪙
+                Empírrate con {amount.toLocaleString('es-ES')} 🪙
               </span>
             )}
           </button>

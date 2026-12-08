@@ -226,7 +226,7 @@ export function BetsFeed({
       <section className="space-y-4">
         <div className="flex flex-col items-center justify-center py-16 gap-3 text-zinc-400">
           <Loader2 className="w-6 h-6 text-lime-400 animate-spin" />
-          <p className="text-xs font-medium">Cargando apuestas del grupo...</p>
+          <p className="text-xs font-medium">Montando la timba...</p>
         </div>
       </section>
     )
@@ -501,7 +501,7 @@ export function BetsFeed({
               {subTab === 'activas'
                 ? tripEnded
                   ? 'Todas las apuestas del viaje están cerradas. Revisa la pestaña de Resueltas o el Ranking final.'
-                  : 'Lanza un reto rápido al grupo para que tus colegas se empirren.'
+                  : 'Esto está más muerto que un lunes. Suelta una apuesta.'
                 : 'Cuando se resuelvan las apuestas del grupo aparecerán aquí con el ganador y la foto de prueba.'}
             </p>
           </div>
