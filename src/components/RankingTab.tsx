@@ -280,7 +280,7 @@ export function RankingTab({
       <div className="flex items-center justify-between gap-2 flex-wrap">
         <div className="flex items-center gap-1.5 min-w-0">
           <h2 className="text-sm font-semibold uppercase tracking-wider text-zinc-400">
-            Ranking del grupo
+            ¿Quién manda aquí?
           </h2>
           {isTrip && (
             <span className="inline-flex items-center rounded-full bg-sky-400/15 border border-sky-400/35 px-2 py-0.5 text-[10px] font-extrabold text-sky-300 leading-none shrink-0">
