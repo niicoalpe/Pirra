@@ -254,7 +254,7 @@ export function EditProfileModal({
                 className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 border border-zinc-700/80 px-3 py-2 text-xs font-bold text-zinc-100 transition-colors disabled:opacity-50"
               >
                 <Camera className="w-3.5 h-3.5 text-lime-400" />
-                <span>{effectiveAvatarUrl ? 'Cambiar foto' : 'Subir foto'}</span>
+                <span>{effectiveAvatarUrl ? 'Cambiar foto' : 'Subir o hacer foto'}</span>
               </button>
 
               {effectiveAvatarUrl && (

@@ -233,7 +233,6 @@ export function ResolveBetModal({
               id="resolve-proof-input"
               type="file"
               accept="image/*"
-              capture="environment"
               disabled={submitting}
               onChange={handleFileChange}
               className="sr-only"
