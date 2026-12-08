@@ -1,7 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Session, User } from '@supabase/supabase-js'
+import { clearGroupRouletteSpunStorage } from '../lib/rouletteStorage'
 import { supabase } from '../lib/supabase'
-import type { Group, GroupMember } from '../types/database'
+import type {
+  Group,
+  GroupMember,
+  LeaveGroupAction,
+  LeaveGroupResult,
+} from '../types/database'
+import { clearStoredGroupRouletteChooser } from './useGroupRanking'
 
 const ACTIVE_GROUP_STORAGE_KEY = 'pirra_active_group_id'
 export const PENDING_JOIN_CODE_STORAGE_KEY = 'pirra_pending_join_code'
@@ -142,6 +149,7 @@ export function usePirraSession() {
             avatar_url: row.avatar_url ?? null,
             balance: row.balance,
             last_rescue_at: row.last_rescue_at,
+            joined_at: row.joined_at,
           },
           group: row.groups,
         }))
@@ -365,6 +373,78 @@ export function usePirraSession() {
     await fetchMemberships(user.id)
   }, [user, fetchMemberships])
 
+  const cleanupLocalGroupState = useCallback((groupId: string) => {
+    clearGroupRouletteSpunStorage(groupId)
+    clearStoredGroupRouletteChooser(groupId)
+    if (readStoredActiveGroupId() === groupId) {
+      writeStoredActiveGroupId(null)
+    }
+    if (checkedWeekForGroupRef.current === groupId) {
+      checkedWeekForGroupRef.current = null
+    }
+  }, [])
+
+  const leaveGroup = useCallback(
+    async (groupId: string): Promise<LeaveGroupResult> => {
+      if (!user) throw new Error('Debes iniciar sesión primero')
+
+      const { data, error } = await supabase.rpc('leave_group', {
+        p_group_id: groupId,
+      })
+
+      if (error) throw new Error(error.message)
+
+      cleanupLocalGroupState(groupId)
+      await fetchMemberships(user.id)
+
+      setMemberships((prev) =>
+        prev.some((m) => m.group.id === groupId)
+          ? prev.filter((m) => m.group.id !== groupId)
+          : prev
+      )
+      setActiveGroupId((prev) => (prev === groupId ? null : prev))
+
+      const raw = data as Partial<LeaveGroupResult> | null
+      const validActions: readonly LeaveGroupAction[] = [
+        'left',
+        'left_and_transferred',
+        'group_deleted',
+      ]
+      const action: LeaveGroupAction =
+        raw?.action && validActions.includes(raw.action) ? raw.action : 'left'
+
+      return {
+        action,
+        new_leader_id:
+          typeof raw?.new_leader_id === 'string' ? raw.new_leader_id : null,
+      }
+    },
+    [user, cleanupLocalGroupState, fetchMemberships]
+  )
+
+  const deleteGroup = useCallback(
+    async (groupId: string): Promise<void> => {
+      if (!user) throw new Error('Debes iniciar sesión primero')
+
+      const { error } = await supabase.rpc('delete_group', {
+        p_group_id: groupId,
+      })
+
+      if (error) throw new Error(error.message)
+
+      cleanupLocalGroupState(groupId)
+      await fetchMemberships(user.id)
+
+      setMemberships((prev) =>
+        prev.some((m) => m.group.id === groupId)
+          ? prev.filter((m) => m.group.id !== groupId)
+          : prev
+      )
+      setActiveGroupId((prev) => (prev === groupId ? null : prev))
+    },
+    [user, cleanupLocalGroupState, fetchMemberships]
+  )
+
   const activeMembership = useMemo(
     () => memberships.find((m) => m.group.id === activeGroupId) ?? memberships[0] ?? null,
     [memberships, activeGroupId]
@@ -388,5 +468,7 @@ export function usePirraSession() {
     signOut,
     refreshMemberships,
     updateMemberProfile,
+    leaveGroup,
+    deleteGroup,
   }
 }

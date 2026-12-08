@@ -9,6 +9,12 @@ export type Json =
 export type BetStatus = 'open' | 'closed' | 'resolved'
 export type BetOption = 'A' | 'B'
 export type ReactionEmoji = '🔥' | '😂' | '💀' | '🤡'
+export type LeaveGroupAction = 'left' | 'left_and_transferred' | 'group_deleted'
+
+export interface LeaveGroupResult {
+  action: LeaveGroupAction
+  new_leader_id: string | null
+}
 
 export const REACTION_EMOJIS: readonly ReactionEmoji[] = [
   '🔥',
@@ -69,6 +75,7 @@ export type Database = {
           avatar_url: string | null
           balance: number
           last_rescue_at: string | null
+          joined_at?: string
         }
         Insert: {
           id?: string
@@ -79,6 +86,7 @@ export type Database = {
           avatar_url?: string | null
           balance?: number
           last_rescue_at?: string | null
+          joined_at?: string
         }
         Update: {
           id?: string
@@ -89,6 +97,7 @@ export type Database = {
           avatar_url?: string | null
           balance?: number
           last_rescue_at?: string | null
+          joined_at?: string
         }
         Relationships: [
           {
@@ -403,6 +412,20 @@ export type Database = {
           bet_id: string
           participant_count: number
         }[]
+      }
+      leave_group: {
+        Args: {
+          p_group_id: string
+        }
+        Returns: LeaveGroupResult
+      }
+      delete_group: {
+        Args: {
+          p_group_id: string
+        }
+        Returns: {
+          action: 'group_deleted'
+        }
       }
     }
     Enums: {

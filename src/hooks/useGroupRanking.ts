@@ -5,6 +5,7 @@ import type { Group, GroupMember, WeeklyHistory } from '../types/database'
 import { errorMessage } from '../lib/errors'
 
 const ROULETTE_CHOOSER_STORAGE_KEY = 'pirra_roulette_chooser_v1'
+const ROULETTE_CHOOSER_SYNC_EVENT = 'pirra:roulette-chooser-sync'
 
 export interface StoredStakeChooser {
   userId: string
@@ -65,6 +66,16 @@ function writeStoredChooserMap(map: StoredChooserMap): void {
   }
 }
 
+export function clearStoredGroupRouletteChooser(groupId: string): void {
+  if (!groupId || typeof window === 'undefined') return
+  const current = readStoredChooserMap()
+  if (!(groupId in current)) return
+  const next: StoredChooserMap = { ...current }
+  delete next[groupId]
+  writeStoredChooserMap(next)
+  window.dispatchEvent(new Event(ROULETTE_CHOOSER_SYNC_EVENT))
+}
+
 interface RankingData {
   members: GroupMember[]
   history: WeeklyHistory[]
@@ -113,6 +124,17 @@ export function useGroupRanking(
   const [chooserMap, setChooserMap] = useState<StoredChooserMap>(() =>
     readStoredChooserMap()
   )
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const syncChooserMap = () => {
+      setChooserMap(readStoredChooserMap())
+    }
+    window.addEventListener(ROULETTE_CHOOSER_SYNC_EVENT, syncChooserMap)
+    return () => {
+      window.removeEventListener(ROULETTE_CHOOSER_SYNC_EVENT, syncChooserMap)
+    }
+  }, [])
 
   const loading = Boolean(groupId && loadedGroupId !== groupId)
 

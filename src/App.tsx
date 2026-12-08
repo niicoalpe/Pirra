@@ -14,6 +14,7 @@ import { CreateBetForm } from './components/CreateBetForm'
 import { RankingTab } from './components/RankingTab'
 import { Toast } from './components/Toast'
 import { EditProfileModal } from './components/EditProfileModal'
+import { DeleteGroupModal, LeaveGroupModal } from './components/GroupActionModals'
 import { HowItWorksModal } from './components/HowItWorksModal'
 import { IosInstallModal } from './components/IosInstallModal'
 import { PasswordRecoveryModal } from './components/PasswordRecoveryModal'
@@ -39,6 +40,8 @@ export function App() {
     signOut,
     refreshMemberships,
     updateMemberProfile,
+    leaveGroup,
+    deleteGroup,
   } = usePirraSession()
 
   const { canInstall, showIosModal, closeIosModal, promptInstall } =
@@ -53,6 +56,8 @@ export function App() {
   const [showEditProfileModal, setShowEditProfileModal] = useState(false)
   const [showHowItWorksModal, setShowHowItWorksModal] = useState(false)
   const [showRouletteModal, setShowRouletteModal] = useState(false)
+  const [showLeaveGroupModal, setShowLeaveGroupModal] = useState(false)
+  const [showDeleteGroupModal, setShowDeleteGroupModal] = useState(false)
   const [toast, setToast] = useState<{ id: number; message: string } | null>(
     null
   )
@@ -274,6 +279,8 @@ export function App() {
     void refreshMemberships()
   }
 
+  const isGroupLeader = activeMembership.group.created_by === user.id
+
   return (
     <div className="min-h-dvh bg-[#09090b] text-zinc-100">
       <Toast message={toast?.message ?? null} toastKey={toast?.id} />
@@ -292,6 +299,12 @@ export function App() {
             void promptInstall()
           }}
           onToast={showToast}
+          isGroupLeader={isGroupLeader}
+          onMenuOpen={() => {
+            void refreshMemberships()
+          }}
+          onOpenLeaveGroup={() => setShowLeaveGroupModal(true)}
+          onOpenDeleteGroup={() => setShowDeleteGroupModal(true)}
           onSignOut={signOut}
         />
 
@@ -474,6 +487,45 @@ export function App() {
 
       {showHowItWorksModal && (
         <HowItWorksModal onClose={() => setShowHowItWorksModal(false)} />
+      )}
+
+      {showLeaveGroupModal && (
+        <LeaveGroupModal
+          group={activeMembership.group}
+          currentUserId={user.id}
+          initialMemberCount={rankingLoading ? null : rankingMembers.length}
+          onClose={() => setShowLeaveGroupModal(false)}
+          onConfirm={async () => {
+            const result = await leaveGroup(activeMembership.group.id)
+            setShowLeaveGroupModal(false)
+            setShowRouletteModal(false)
+            setShowEditProfileModal(false)
+            setActiveTab('apuestas')
+
+            if (result.action === 'left_and_transferred') {
+              showToast('Has salido y el liderazgo ha pasado a otro miembro')
+            } else if (result.action === 'group_deleted') {
+              showToast('Grupo eliminado')
+            } else {
+              showToast('Has salido del grupo')
+            }
+          }}
+        />
+      )}
+
+      {showDeleteGroupModal && isGroupLeader && (
+        <DeleteGroupModal
+          group={activeMembership.group}
+          onClose={() => setShowDeleteGroupModal(false)}
+          onConfirm={async () => {
+            await deleteGroup(activeMembership.group.id)
+            setShowDeleteGroupModal(false)
+            setShowRouletteModal(false)
+            setShowEditProfileModal(false)
+            setActiveTab('apuestas')
+            showToast('Grupo eliminado')
+          }}
+        />
       )}
 
       {showRouletteModal && (

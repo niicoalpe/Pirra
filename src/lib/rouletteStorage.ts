@@ -53,6 +53,34 @@ export function writeHasSpunThisWeek(storageKey: string): void {
   window.dispatchEvent(new Event(ROULETTE_SPUN_EVENT))
 }
 
+export function clearGroupRouletteSpunStorage(groupId: string): void {
+  if (!groupId) return
+  const prefix = `pirra_roulette_spun_${groupId}_`
+
+  for (const key of Array.from(inMemorySpunKeys)) {
+    if (key.startsWith(prefix)) {
+      inMemorySpunKeys.delete(key)
+    }
+  }
+
+  if (typeof window === 'undefined') return
+  try {
+    const keysToRemove: string[] = []
+    for (let i = 0; i < window.localStorage.length; i += 1) {
+      const key = window.localStorage.key(i)
+      if (key && key.startsWith(prefix)) {
+        keysToRemove.push(key)
+      }
+    }
+    for (const key of keysToRemove) {
+      window.localStorage.removeItem(key)
+    }
+  } catch {
+    // Ignorar errores de almacenamiento (modo privado o cuota)
+  }
+  window.dispatchEvent(new Event(ROULETTE_SPUN_EVENT))
+}
+
 function subscribeRouletteSpun(onStoreChange: () => void): () => void {
   if (typeof window === 'undefined') return () => undefined
   window.addEventListener('storage', onStoreChange)
