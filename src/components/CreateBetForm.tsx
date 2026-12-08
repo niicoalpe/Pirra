@@ -2,6 +2,8 @@ import { useMemo, useState } from 'react'
 import {
   AlertCircle,
   ArrowRight,
+  Check,
+  ChevronDown,
   Clock,
   Info,
   Loader2,
@@ -20,7 +22,8 @@ import {
   isTripGroupEnded,
 } from '../lib/betUtils'
 import { errorMessage } from '../lib/errors'
-import type { Group } from '../types/database'
+import type { Group, GroupMember } from '../types/database'
+import { MemberAvatar } from './MemberAvatar'
 import { RouletteGateCard } from './RouletteGateCard'
 
 interface BetTemplate {
@@ -86,6 +89,9 @@ const MAX_FREE_ACTIVE_BETS = 2
 
 interface CreateBetFormProps {
   group: Group
+  members?: GroupMember[]
+  membersLoading?: boolean
+  currentUserId?: string
   activeFreeBetsCount: number
   unresolvedBetsCount?: number
   hasSpunThisWeek: boolean
@@ -97,6 +103,9 @@ interface CreateBetFormProps {
 
 export function CreateBetForm({
   group,
+  members = [],
+  membersLoading = false,
+  currentUserId,
   activeFreeBetsCount,
   unresolvedBetsCount = 0,
   hasSpunThisWeek,
@@ -110,8 +119,32 @@ export function CreateBetForm({
   const [optionB, setOptionB] = useState('No')
   const [durationHours, setDurationHours] = useState<number>(3)
   const [isDaily, setIsDaily] = useState(false)
+  const [vetoExpanded, setVetoExpanded] = useState(false)
+  const [selectedVetoUserId, setSelectedVetoUserId] = useState<string | null>(
+    null
+  )
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
+
+  const sortedMembers = useMemo(() => {
+    return [...members].sort((a, b) => {
+      const aIsSelf = Boolean(currentUserId && a.user_id === currentUserId)
+      const bIsSelf = Boolean(currentUserId && b.user_id === currentUserId)
+      if (aIsSelf !== bIsSelf) return aIsSelf ? 1 : -1
+      return a.nickname.localeCompare(b.nickname, 'es', { sensitivity: 'base' })
+    })
+  }, [members, currentUserId])
+
+  const selectedVetoMember = useMemo(() => {
+    if (!selectedVetoUserId || sortedMembers.length < 2) return null
+    return sortedMembers.find((m) => m.user_id === selectedVetoUserId) ?? null
+  }, [selectedVetoUserId, sortedMembers])
+
+  const handleToggleVetoMember = (memberUserId: string) => {
+    setSelectedVetoUserId((prev) =>
+      prev === memberUserId ? null : memberUserId
+    )
+  }
 
   const nowMs = useNow(1000)
   const isTrip = isTripGroup(group)
@@ -194,6 +227,9 @@ export function CreateBetForm({
         optionB: optionB.trim(),
         closesAt: freshClose.closesAt.toISOString(),
         isDaily,
+        vetoedMemberIds: selectedVetoMember
+          ? [selectedVetoMember.user_id]
+          : [],
       })
 
       setTitle('')
@@ -201,6 +237,8 @@ export function CreateBetForm({
       setOptionB('No')
       setDurationHours(3)
       setIsDaily(false)
+      setSelectedVetoUserId(null)
+      setVetoExpanded(false)
       onSuccessRedirect()
     } catch (err) {
       setError(errorMessage(err, 'No se pudo crear la apuesta'))
@@ -524,6 +562,109 @@ export function CreateBetForm({
                 El cierre semanal (domingo 23:59) acaba de alcanzarse. Espera
                 unos instantes al inicio de la nueva semana.
               </span>
+            </div>
+          )}
+        </div>
+
+        {/* Selector discreto/colapsable: Vetar al protagonista (máx. 1) */}
+        <div
+          className={`rounded-2xl border transition-all ${
+            selectedVetoMember
+              ? 'bg-amber-400/5 border-amber-400/35'
+              : 'bg-zinc-950/70 border-zinc-800/90'
+          }`}
+        >
+          <button
+            type="button"
+            disabled={submitting}
+            aria-expanded={vetoExpanded}
+            onClick={() => setVetoExpanded((prev) => !prev)}
+            className="w-full px-3.5 py-3 flex items-center justify-between gap-2 text-left disabled:opacity-50"
+          >
+            <span className="text-xs font-bold text-zinc-200 truncate">
+              🚫 Vetar al protagonista (opcional)
+            </span>
+
+            <span className="inline-flex items-center gap-1.5 shrink-0">
+              {selectedVetoMember && (
+                <span className="inline-flex items-center rounded-full bg-amber-400/15 border border-amber-400/35 px-2 py-0.5 text-[11px] font-bold text-amber-200 max-w-[120px] truncate">
+                  @{selectedVetoMember.nickname.replace(/^@+/, '')}
+                </span>
+              )}
+              <ChevronDown
+                className={`w-4 h-4 text-zinc-400 transition-transform ${
+                  vetoExpanded ? 'rotate-180' : ''
+                }`}
+              />
+            </span>
+          </button>
+
+          {vetoExpanded && (
+            <div className="px-3.5 pb-3 pt-0.5 border-t border-zinc-800/70">
+              {membersLoading && sortedMembers.length === 0 ? (
+                <div className="py-2 flex items-center gap-2 text-xs text-zinc-500">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  <span>Cargando colegas del grupo...</span>
+                </div>
+              ) : sortedMembers.length < 2 ? (
+                <p className="pt-2 text-[11px] text-zinc-500 leading-relaxed">
+                  Invita al menos a un colega más al grupo para poder vetar a un
+                  protagonista.
+                </p>
+              ) : (
+                <div
+                  className="pt-2.5 flex flex-wrap gap-2"
+                  role="group"
+                  aria-label="Seleccionar protagonista vetado"
+                >
+                  {sortedMembers.map((member) => {
+                    const isSelected =
+                      selectedVetoMember?.user_id === member.user_id
+                    const isSelf = Boolean(
+                      currentUserId && member.user_id === currentUserId
+                    )
+                    const cleanNickname = member.nickname.replace(/^@+/, '')
+
+                    return (
+                      <button
+                        key={member.user_id}
+                        type="button"
+                        disabled={submitting}
+                        aria-pressed={isSelected}
+                        onClick={() => handleToggleVetoMember(member.user_id)}
+                        className={`inline-flex items-center gap-1.5 rounded-full pl-1.5 pr-2.5 py-1 text-xs font-semibold border transition-all active:scale-95 disabled:opacity-50 ${
+                          isSelected
+                            ? 'bg-amber-400/15 border-amber-400 text-amber-200 shadow-[0_0_12px_rgba(251,191,36,0.16)]'
+                            : 'bg-zinc-900 border-zinc-800 text-zinc-300 hover:border-zinc-700 hover:text-zinc-100'
+                        }`}
+                      >
+                        <MemberAvatar
+                          nickname={member.nickname}
+                          avatarUrl={member.avatar_url}
+                          avatarEmoji={member.avatar_emoji}
+                          size="xs"
+                        />
+                        <span className="truncate max-w-[130px]">
+                          @{cleanNickname}
+                          {isSelf ? ' (Tú)' : ''}
+                        </span>
+                        {isSelected && (
+                          <Check className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                        )}
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {selectedVetoMember && (
+            <div className="px-3.5 pb-3 pt-1">
+              <p className="rounded-xl bg-amber-400/10 border border-amber-400/25 px-3 py-2 text-[11px] font-medium text-amber-200/90 leading-relaxed">
+                No podrá empirrarse, pero podrá sentenciar la apuesta y cobrará
+                un 5% del bote en derechos de imagen.
+              </p>
             </div>
           )}
         </div>

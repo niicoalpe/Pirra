@@ -181,6 +181,9 @@ export function BetsFeed({
   }, [bets, featuredDailyBet])
 
   const handleOpenEmpirrar = (bet: Bet, initialOption: BetOption = 'A') => {
+    if ((bet.vetoed_member_ids ?? []).includes(userId)) {
+      return
+    }
     setModalState({ bet, initialOption })
   }
 

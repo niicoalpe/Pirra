@@ -18,6 +18,7 @@ export interface CreateBetInput {
   optionB: string
   closesAt: string
   isDaily: boolean
+  vetoedMemberIds?: string[]
 }
 
 export interface WagerWithMember extends Wager {
@@ -32,7 +33,10 @@ export interface EnrichedBet {
   creatorAvatarEmoji: string | null
   creatorAvatarUrl: string | null
   resolverNickname: string | null
+  vetoedUserId: string | null
+  vetoedNickname: string | null
   groupMemberCount: number
+  eligibleMemberCount: number
   allMembersVoted: boolean
   wagers: WagerWithMember[]
   myWager: WagerWithMember | null
@@ -80,8 +84,10 @@ async function queryGroupBets(
   const members = (membersResult.data ?? []) as GroupMember[]
 
   const memberByUserId = new Map<string, GroupMember>()
+  const memberById = new Map<string, GroupMember>()
   for (const m of members) {
     memberByUserId.set(m.user_id, m)
+    memberById.set(m.id, m)
   }
 
   const participantCountByBetId = new Map<string, number>()
@@ -144,16 +150,48 @@ async function queryGroupBets(
 
   const groupMemberCount = members.length
 
-  return rawBets.map((bet) => {
+  return rawBets.map((rawBet) => {
+    const rawVetoedIds = Array.isArray(rawBet.vetoed_member_ids)
+      ? rawBet.vetoed_member_ids.slice(0, 1)
+      : []
+    const bet: Bet = {
+      ...rawBet,
+      vetoed_member_ids: rawVetoedIds,
+      veto_payout:
+        typeof rawBet.veto_payout === 'number' ? rawBet.veto_payout : 0,
+    }
+
     const betWagers = wagersByBetId.get(bet.id) ?? []
     const myWager = betWagers.find((w) => w.user_id === userId) ?? null
     const rpcCount = participantCountByBetId.get(bet.id) ?? 0
     const participantCount = Math.max(rpcCount, betWagers.length)
 
+    const rawVetoedId = rawVetoedIds[0] ?? null
+    const vetoedMember = rawVetoedId
+      ? (memberByUserId.get(rawVetoedId) ??
+        memberById.get(rawVetoedId) ??
+        null)
+      : null
+    const vetoedUserId = vetoedMember?.user_id ?? rawVetoedId
+    const vetoedNickname =
+      vetoedMember?.nickname ?? (rawVetoedId ? 'Colega' : null)
+
+    const vetoedSet = new Set<string>(rawVetoedIds)
+    if (vetoedUserId) {
+      vetoedSet.add(vetoedUserId)
+    }
+
+    const eligibleMembers = members.filter(
+      (m) => !vetoedSet.has(m.user_id) && !vetoedSet.has(m.id)
+    )
+    const eligibleMemberCount = eligibleMembers.length
+
     const wagerUserIds = new Set(betWagers.map((w) => w.user_id))
     const allMembersVoted =
-      groupMemberCount > 0 &&
-      members.every((m) => wagerUserIds.has(m.user_id))
+      eligibleMemberCount > 0 &&
+      (betWagers.length > 0
+        ? eligibleMembers.every((m) => wagerUserIds.has(m.user_id))
+        : participantCount >= eligibleMemberCount)
 
     const creatorMember = memberByUserId.get(bet.creator_id)
     const resolverNickname = bet.resolved_by
@@ -166,7 +204,10 @@ async function queryGroupBets(
       creatorAvatarEmoji: creatorMember?.avatar_emoji ?? null,
       creatorAvatarUrl: creatorMember?.avatar_url ?? null,
       resolverNickname,
+      vetoedUserId,
+      vetoedNickname,
       groupMemberCount,
+      eligibleMemberCount,
       allMembersVoted,
       wagers: betWagers,
       myWager,
@@ -374,12 +415,15 @@ export function useGroupBets(
       if (targetGroupId && betTitle) {
         const everyoneVoted =
           refreshedBet !== undefined
-            ? refreshedBet.groupMemberCount >= 2 && refreshedBet.allMembersVoted
+            ? refreshedBet.groupMemberCount >= 2 &&
+              refreshedBet.eligibleMemberCount >= 1 &&
+              refreshedBet.allMembersVoted
             : Boolean(
                 cachedBet &&
                   cachedBet.groupMemberCount >= 2 &&
+                  cachedBet.eligibleMemberCount >= 1 &&
                   cachedBet.participantCount + (cachedBet.myWager ? 0 : 1) >=
-                    cachedBet.groupMemberCount
+                    cachedBet.eligibleMemberCount
               )
 
         if (everyoneVoted) {
@@ -410,6 +454,11 @@ export function useGroupBets(
         throw new Error('No hay ningún grupo activo seleccionado')
       }
 
+      const vetoedMemberIds = (input.vetoedMemberIds ?? [])
+        .map((id) => id.trim())
+        .filter(Boolean)
+        .slice(0, 1)
+
       const { data, error: rpcError } = await supabase.rpc('create_bet', {
         p_group_id: groupId,
         p_title: input.title.trim(),
@@ -417,6 +466,9 @@ export function useGroupBets(
         p_option_b: input.optionB.trim(),
         p_closes_at: input.closesAt,
         p_is_daily: input.isDaily,
+        ...(vetoedMemberIds.length > 0
+          ? { p_vetoed_member_ids: vetoedMemberIds }
+          : {}),
       })
 
       if (rpcError) {

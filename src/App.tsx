@@ -369,6 +369,9 @@ export function App() {
           {activeTab === 'crear' && (
             <CreateBetForm
               group={activeMembership.group}
+              members={rankingMembers}
+              membersLoading={rankingLoading}
+              currentUserId={user.id}
               activeFreeBetsCount={activeFreeBetsCount}
               unresolvedBetsCount={unresolvedBetsCount}
               hasSpunThisWeek={hasSpunThisWeek}

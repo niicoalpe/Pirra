@@ -132,6 +132,8 @@ export type Database = {
           proof_image_url: string | null
           resolved_by?: string | null
           expiry_notified_at?: string | null
+          vetoed_member_ids: string[]
+          veto_payout: number
           created_at: string
         }
         Insert: {
@@ -149,6 +151,8 @@ export type Database = {
           proof_image_url?: string | null
           resolved_by?: string | null
           expiry_notified_at?: string | null
+          vetoed_member_ids?: string[]
+          veto_payout?: number
           created_at?: string
         }
         Update: {
@@ -166,6 +170,8 @@ export type Database = {
           proof_image_url?: string | null
           resolved_by?: string | null
           expiry_notified_at?: string | null
+          vetoed_member_ids?: string[]
+          veto_payout?: number
           created_at?: string
         }
         Relationships: [
@@ -338,6 +344,7 @@ export type Database = {
           p_option_b: string
           p_closes_at: string
           p_is_daily?: boolean
+          p_vetoed_member_ids?: string[]
         }
         Returns: Database['public']['Tables']['bets']['Row']
       }

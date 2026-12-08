@@ -69,6 +69,8 @@ export function BetCard({
     creatorAvatarEmoji,
     creatorAvatarUrl,
     resolverNickname,
+    vetoedUserId,
+    vetoedNickname,
     allMembersVoted,
     wagers,
     myWager,
@@ -93,6 +95,14 @@ export function BetCard({
   const resolutionStatus = stats.resolution?.status ?? null
   const isOpenForWagering = bet.status === 'open' && !countdown.expired
   const isUnlocked = Boolean(myWager) || isResolved
+  const cleanVetoedNickname = vetoedNickname
+    ? vetoedNickname.replace(/^@+/, '').trim() || 'Colega'
+    : null
+  const isCurrentUserVetoed = Boolean(
+    (vetoedUserId && vetoedUserId === currentUserId) ||
+      (bet.vetoed_member_ids ?? []).includes(currentUserId)
+  )
+  const vetoPayout = typeof bet.veto_payout === 'number' ? bet.veto_payout : 0
   const canResolve =
     !isResolved &&
     (bet.creator_id === currentUserId ||
@@ -101,10 +111,13 @@ export function BetCard({
       allMembersVoted)
 
   useEffect(() => {
-    if (isResolved && resolutionStatus === 'won') {
+    if (
+      isResolved &&
+      (resolutionStatus === 'won' || (isCurrentUserVetoed && vetoPayout > 0))
+    ) {
       celebrateWonBet(bet.id)
     }
-  }, [isResolved, resolutionStatus, bet.id])
+  }, [isResolved, resolutionStatus, isCurrentUserVetoed, vetoPayout, bet.id])
 
   const topWagerId =
     wagers.length >= 2
@@ -234,62 +247,88 @@ export function BetCard({
           )}
         </div>
 
-        {/* Balance del usuario en esta apuesta */}
-        {stats.resolution && (
-          <div>
-            {stats.resolution.status === 'won' && (
-              <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/30 px-3.5 py-2.5 flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 min-w-0">
-                  <TrendingUp className="w-4 h-4 text-emerald-400 shrink-0" />
-                  <div className="min-w-0">
-                    <p className="text-xs font-black text-emerald-300">
-                      💰 A la saca (+{stats.resolution.net.toLocaleString('es-ES')} 🪙)
-                    </p>
-                    <p className="text-[11px] text-emerald-300/75">
-                      Apostaste {stats.resolution.staked.toLocaleString('es-ES')}{' '}
-                      🪙 → Cobraste{' '}
-                      {stats.resolution.payout.toLocaleString('es-ES')} 🪙
-                    </p>
-                  </div>
-                </div>
+        {/* Balance del usuario en esta apuesta / Derechos de imagen */}
+        {isCurrentUserVetoed ? (
+          vetoPayout > 0 ? (
+            <div className="rounded-xl bg-amber-400/10 border border-amber-400/35 px-3.5 py-2.5 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <p className="text-xs font-black text-amber-200">
+                  📸 Derechos de imagen (+{vetoPayout.toLocaleString('es-ES')} 🪙)
+                </p>
+                <p className="text-[11px] text-amber-200/75">
+                  Bonus del 5% del bote por protagonizar la apuesta
+                </p>
               </div>
-            )}
-
-            {stats.resolution.status === 'lost' && (
-              <div className="rounded-xl bg-rose-500/10 border border-rose-500/30 px-3.5 py-2.5 flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 min-w-0">
-                  <TrendingDown className="w-4 h-4 text-rose-400 shrink-0" />
-                  <div className="min-w-0">
-                    <p className="text-xs font-black text-rose-300">
-                      💸 Palmaste ({stats.resolution.net.toLocaleString('es-ES')} 🪙)
-                    </p>
-                    {myWager && (
-                      <p className="text-[11px] text-rose-300/75 truncate">
-                        Elegiste: {getOptionLabel(bet, myWager.chosen_option)}
+            </div>
+          ) : (
+            <div className="rounded-xl bg-zinc-950/70 border border-zinc-800/80 px-3.5 py-2 text-xs text-zinc-500">
+              Fuiste el protagonista vetado en esta apuesta
+            </div>
+          )
+        ) : (
+          stats.resolution && (
+            <div>
+              {stats.resolution.status === 'won' && (
+                <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/30 px-3.5 py-2.5 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <TrendingUp className="w-4 h-4 text-emerald-400 shrink-0" />
+                    <div className="min-w-0">
+                      <p className="text-xs font-black text-emerald-300">
+                        💰 A la saca (+{stats.resolution.net.toLocaleString('es-ES')} 🪙)
                       </p>
-                    )}
+                      <p className="text-[11px] text-emerald-300/75">
+                        Apostaste {stats.resolution.staked.toLocaleString('es-ES')}{' '}
+                        🪙 → Cobraste{' '}
+                        {stats.resolution.payout.toLocaleString('es-ES')} 🪙
+                      </p>
+                    </div>
                   </div>
                 </div>
-              </div>
-            )}
+              )}
 
-            {stats.resolution.status === 'refunded' && (
-              <div className="rounded-xl bg-zinc-800/70 border border-zinc-700/80 px-3.5 py-2.5">
-                <p className="text-xs font-bold text-zinc-200">
-                  Devuelto (+0 🪙)
-                </p>
-                <p className="text-[11px] text-zinc-400">
-                  Nadie acertó · Recuperaste tus{' '}
-                  {stats.resolution.staked.toLocaleString('es-ES')} 🪙
-                </p>
-              </div>
-            )}
+              {stats.resolution.status === 'lost' && (
+                <div className="rounded-xl bg-rose-500/10 border border-rose-500/30 px-3.5 py-2.5 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <TrendingDown className="w-4 h-4 text-rose-400 shrink-0" />
+                    <div className="min-w-0">
+                      <p className="text-xs font-black text-rose-300">
+                        💸 Palmaste ({stats.resolution.net.toLocaleString('es-ES')} 🪙)
+                      </p>
+                      {myWager && (
+                        <p className="text-[11px] text-rose-300/75 truncate">
+                          Elegiste: {getOptionLabel(bet, myWager.chosen_option)}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
 
-            {stats.resolution.status === 'did_not_participate' && (
-              <div className="rounded-xl bg-zinc-950/70 border border-zinc-800/80 px-3.5 py-2 text-xs text-zinc-500">
-                No participaste en esta apuesta
-              </div>
-            )}
+              {stats.resolution.status === 'refunded' && (
+                <div className="rounded-xl bg-zinc-800/70 border border-zinc-700/80 px-3.5 py-2.5">
+                  <p className="text-xs font-bold text-zinc-200">
+                    Devuelto (+0 🪙)
+                  </p>
+                  <p className="text-[11px] text-zinc-400">
+                    Nadie acertó · Recuperaste tus{' '}
+                    {stats.resolution.staked.toLocaleString('es-ES')} 🪙
+                  </p>
+                </div>
+              )}
+
+              {stats.resolution.status === 'did_not_participate' && (
+                <div className="rounded-xl bg-zinc-950/70 border border-zinc-800/80 px-3.5 py-2 text-xs text-zinc-500">
+                  No participaste en esta apuesta
+                </div>
+              )}
+            </div>
+          )
+        )}
+
+        {!isCurrentUserVetoed && vetoPayout > 0 && (
+          <div className="rounded-xl bg-amber-400/5 border border-amber-400/20 px-3 py-1.5 text-[11px] font-semibold text-amber-200/90 truncate">
+            📸 Derechos de imagen: +{vetoPayout.toLocaleString('es-ES')} 🪙 para @
+            {cleanVetoedNickname ?? 'Colega'}
           </div>
         )}
 
@@ -514,6 +553,15 @@ export function BetCard({
         {bet.title}
       </h3>
 
+      {/* Badge discreto de protagonista vetado */}
+      {cleanVetoedNickname && (
+        <div className="flex">
+          <span className="inline-flex items-center max-w-full rounded-full bg-amber-400/10 border border-amber-400/25 px-2.5 py-0.5 text-[11px] font-bold text-amber-200 whitespace-nowrap overflow-hidden text-ellipsis">
+            🚫 Protagonista vetado: @{cleanVetoedNickname}
+          </span>
+        </div>
+      )}
+
       {/* ESTADO BLOQUEADO (EFECTO BEREAL) */}
       {!isUnlocked ? (
         <div className="space-y-3">
@@ -521,8 +569,12 @@ export function BetCard({
           <div className="grid grid-cols-2 gap-2.5">
             <button
               type="button"
-              disabled={!isOpenForWagering}
-              onClick={() => onEmpirrar(bet, 'A')}
+              disabled={!isOpenForWagering || isCurrentUserVetoed}
+              onClick={() => {
+                if (!isCurrentUserVetoed) {
+                  onEmpirrar(bet, 'A')
+                }
+              }}
               className="rounded-xl bg-lime-400/10 hover:bg-lime-400/15 border border-lime-400/30 px-3 py-2.5 text-left transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
             >
               <span className="block text-[10px] font-black uppercase tracking-wider text-lime-400">
@@ -535,8 +587,12 @@ export function BetCard({
 
             <button
               type="button"
-              disabled={!isOpenForWagering}
-              onClick={() => onEmpirrar(bet, 'B')}
+              disabled={!isOpenForWagering || isCurrentUserVetoed}
+              onClick={() => {
+                if (!isCurrentUserVetoed) {
+                  onEmpirrar(bet, 'B')
+                }
+              }}
               className="rounded-xl bg-rose-500/10 hover:bg-rose-500/15 border border-rose-500/30 px-3 py-2.5 text-left transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
             >
               <span className="block text-[10px] font-black uppercase tracking-wider text-rose-400">
@@ -581,37 +637,59 @@ export function BetCard({
               <div className="inline-flex items-center gap-1.5 rounded-full bg-zinc-900/95 border border-zinc-700/90 px-3 py-1.5 shadow-lg">
                 <Lock className="w-3.5 h-3.5 text-lime-400 shrink-0" />
                 <span className="text-xs font-bold text-zinc-100">
-                  Empírrate para ver qué han elegido tus amigos
+                  {isCurrentUserVetoed
+                    ? 'Votos ocultos hasta que se sentencie'
+                    : 'Empírrate para ver qué han elegido tus amigos'}
                 </span>
               </div>
             </div>
           </div>
 
-          {/* Pie + botón Empirrar */}
-          <div className="flex items-center justify-between gap-3 pt-1">
-            <span className="inline-flex items-center gap-1.5 text-xs text-zinc-400">
-              <Users className="w-3.5 h-3.5 text-zinc-500" />
-              <span>
-                {participantCount}{' '}
-                {participantCount === 1 ? 'participante' : 'participantes'}
+          {/* Pie + botón Empirrar (o aviso de veto para el protagonista) */}
+          {isCurrentUserVetoed ? (
+            <div className="rounded-xl bg-amber-400/10 border border-amber-400/30 px-3.5 py-2.5 space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-extrabold text-amber-200">
+                  🤫 Estás vetado (sabes demasiado)
+                </p>
+                <span className="inline-flex items-center gap-1 text-[11px] text-zinc-400 shrink-0 whitespace-nowrap">
+                  <Users className="w-3.5 h-3.5 text-zinc-500" />
+                  <span>
+                    {participantCount}{' '}
+                    {participantCount === 1 ? 'participante' : 'participantes'}
+                  </span>
+                </span>
+              </div>
+              <p className="text-[11px] text-amber-200/80 leading-snug">
+                📸 Cobrarás un 5% del bote en derechos de imagen al sentenciarse
+              </p>
+            </div>
+          ) : (
+            <div className="flex items-center justify-between gap-3 pt-1">
+              <span className="inline-flex items-center gap-1.5 text-xs text-zinc-400">
+                <Users className="w-3.5 h-3.5 text-zinc-500" />
+                <span>
+                  {participantCount}{' '}
+                  {participantCount === 1 ? 'participante' : 'participantes'}
+                </span>
               </span>
-            </span>
 
-            {isOpenForWagering ? (
-              <button
-                type="button"
-                onClick={() => onEmpirrar(bet)}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-lime-400 hover:bg-lime-300 active:scale-[0.98] text-zinc-950 font-black text-xs px-4 py-2.5 transition-all shadow-[0_2px_10px_rgba(163,230,53,0.18)]"
-              >
-                <Flame className="w-3.5 h-3.5" />
-                <span>Empírrate</span>
-              </button>
-            ) : (
-              <span className="text-xs font-semibold text-zinc-500">
-                Esperando resultado
-              </span>
-            )}
-          </div>
+              {isOpenForWagering ? (
+                <button
+                  type="button"
+                  onClick={() => onEmpirrar(bet)}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-lime-400 hover:bg-lime-300 active:scale-[0.98] text-zinc-950 font-black text-xs px-4 py-2.5 transition-all shadow-[0_2px_10px_rgba(163,230,53,0.18)]"
+                >
+                  <Flame className="w-3.5 h-3.5" />
+                  <span>Empírrate</span>
+                </button>
+              ) : (
+                <span className="text-xs font-semibold text-zinc-500">
+                  Esperando resultado
+                </span>
+              )}
+            </div>
+          )}
         </div>
       ) : (
         /* ESTADO DESBLOQUEADO (el usuario ya empirró) */
