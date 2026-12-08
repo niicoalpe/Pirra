@@ -165,9 +165,11 @@ export function Header({
           aria-expanded={menuOpen}
           className="max-w-full flex items-center gap-2.5 min-w-0 rounded-xl pr-2 py-0.5 hover:bg-zinc-900 transition-colors"
         >
-          <div className="w-8 h-8 rounded-xl bg-lime-400 text-zinc-950 font-black text-lg flex items-center justify-center shrink-0 shadow-none">
-            P
-          </div>
+          <img
+            src="/favicon.svg"
+            alt="Pirra"
+            className="w-8 h-8 rounded-xl shrink-0"
+          />
           <div className="min-w-0 text-left">
             <div className="flex items-center gap-1.5 min-w-0">
               <span className="text-sm font-black tracking-tight text-zinc-50 truncate">

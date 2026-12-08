@@ -27,7 +27,7 @@ export default defineConfig({
       manifest: {
         name: 'Pirra',
         short_name: 'Pirra',
-        description: 'Apuestas sociales entre colegas',
+        description: 'La timba de tu grupo · Sin dinero, con pique',
         theme_color: '#09090b',
         background_color: '#09090b',
         display: 'standalone',

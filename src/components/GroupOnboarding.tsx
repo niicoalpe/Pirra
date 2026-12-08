@@ -281,9 +281,11 @@ export function GroupOnboarding({
       {!isModal && (
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-lime-400 text-zinc-950 font-black text-xl flex items-center justify-center">
-              P
-            </div>
+            <img
+              src="/favicon.svg"
+              alt="Pirra"
+              className="w-9 h-9 rounded-xl shrink-0"
+            />
             <div>
               <div className="flex items-baseline gap-1.5">
                 <span className="text-lg font-black tracking-wider text-zinc-50">
@@ -291,8 +293,11 @@ export function GroupOnboarding({
                 </span>
                 <span className="w-2 h-2 rounded-full bg-rose-500" />
               </div>
+              <p className="text-[11px] font-semibold text-zinc-400 leading-tight">
+                Empírrate o paga
+              </p>
               {userEmail && (
-                <p className="text-[11px] text-zinc-500 truncate max-w-[180px]">
+                <p className="text-[10px] text-zinc-500 truncate max-w-[180px]">
                   {userEmail}
                 </p>
               )}

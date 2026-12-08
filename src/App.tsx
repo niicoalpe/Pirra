@@ -202,9 +202,11 @@ export function App() {
   if (authLoading || (user && groupsLoading && memberships.length === 0)) {
     return (
       <div className="min-h-dvh bg-[#09090b] text-zinc-100 flex flex-col items-center justify-center gap-3">
-        <div className="w-12 h-12 rounded-2xl bg-lime-400 text-zinc-950 font-black text-2xl flex items-center justify-center">
-          P
-        </div>
+        <img
+          src="/favicon.svg"
+          alt="Pirra"
+          className="w-12 h-12 rounded-2xl shrink-0"
+        />
         <Loader2 className="w-5 h-5 text-lime-400 animate-spin" />
       </div>
     )
@@ -217,9 +219,11 @@ export function App() {
   if (!activeMembership && groupsError) {
     return (
       <div className="min-h-dvh bg-[#09090b] text-zinc-100 flex flex-col items-center justify-center gap-4 px-6 text-center">
-        <div className="w-12 h-12 rounded-2xl bg-lime-400 text-zinc-950 font-black text-2xl flex items-center justify-center">
-          P
-        </div>
+        <img
+          src="/favicon.svg"
+          alt="Pirra"
+          className="w-12 h-12 rounded-2xl shrink-0"
+        />
         <p className="text-sm text-zinc-300 max-w-xs">{groupsError}</p>
         <button
           type="button"

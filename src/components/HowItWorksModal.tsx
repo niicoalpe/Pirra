@@ -19,21 +19,21 @@ const RULES = [
     iconBoxClass: 'bg-lime-400/15 border-lime-400/30 text-lime-400',
     title: '1.000 monedas cada semana',
     description:
-      'Empiezas cada semana con 1.000 monedas para apostar en los retos del grupo.',
+      'Empiezas cada semana con 1.000 monedas para empirrarte en los retos del grupo.',
   },
   {
     icon: EyeOff,
     iconBoxClass: 'bg-sky-500/15 border-sky-400/30 text-sky-400',
     title: 'Modo sin spoilers',
     description:
-      'No ves qué eligen ni cuánto apuestan los demás hasta que tú participas.',
+      'No ves qué eligen ni cuánto apuestan los demás hasta que tú te empirras.',
   },
   {
     icon: Camera,
     iconBoxClass: 'bg-amber-400/15 border-amber-400/30 text-amber-400',
-    title: 'Bote y foto de prueba',
+    title: 'Bote y prueba del delito',
     description:
-      'Al resolverse se reparte el bote (+200 extra en la Apuesta del Día) y puedes ver o subir foto de prueba.',
+      'Al sentenciarse se reparte el bote (+200 extra en la Apuesta del Día) y puedes ver o subir la prueba del delito.',
   },
   {
     icon: LifeBuoy,
@@ -45,9 +45,9 @@ const RULES = [
   {
     icon: CalendarClock,
     iconBoxClass: 'bg-rose-500/15 border-rose-400/30 text-rose-400',
-    title: 'El Pacto Semanal',
+    title: 'La Sentencia',
     description:
-      'Cierra el domingo a las 23:59 (hora de Madrid) y el último cumple el pacto antes de reiniciar saldos.',
+      'Cierra el domingo a las 23:59 (hora de Madrid): el Capo se lleva la gloria y el Paga-rondas cumple La Sentencia antes de reiniciar saldos.',
   },
 ] as const
 

@@ -223,26 +223,61 @@ function drawStoryBackground(
   ctx.restore()
 }
 
-function drawStoryHeader(ctx: CanvasRenderingContext2D, groupName: string) {
+function drawStoryHeader(
+  ctx: CanvasRenderingContext2D,
+  groupName: string,
+  logoImage: HTMLImageElement | null = null
+) {
   const topY = 96
   const leftX = 84
 
   // Logo badge
   ctx.save()
-  ctx.shadowColor = 'rgba(163, 230, 53, 0.35)'
-  ctx.shadowBlur = 28
-  drawRoundedRect(ctx, leftX, topY, 84, 84, 24)
-  ctx.fillStyle = '#a3e635'
+  ctx.shadowColor = 'rgba(163, 230, 53, 0.25)'
+  ctx.shadowBlur = 24
+  drawRoundedRect(ctx, leftX, topY, 84, 84, 22)
+  ctx.fillStyle = '#09090b'
   ctx.fill()
   ctx.restore()
 
-  ctx.save()
-  ctx.fillStyle = '#09090b'
-  ctx.font = `900 50px ${FONT_FAMILY}`
-  ctx.textAlign = 'center'
-  ctx.textBaseline = 'middle'
-  ctx.fillText('P', leftX + 42, topY + 44)
-  ctx.restore()
+  if (logoImage) {
+    ctx.save()
+    drawRoundedRect(ctx, leftX, topY, 84, 84, 22)
+    ctx.clip()
+    ctx.drawImage(logoImage, leftX, topY, 84, 84)
+    ctx.restore()
+  } else {
+    const scale = 84 / 512
+    ctx.save()
+    ctx.translate(leftX, topY)
+    ctx.scale(scale, scale)
+
+    drawRoundedRect(ctx, 16, 16, 480, 480, 96)
+    ctx.lineWidth = 8
+    ctx.strokeStyle = '#27272a'
+    ctx.stroke()
+
+    if (typeof Path2D !== 'undefined') {
+      ctx.fillStyle = '#a3e635'
+      ctx.fill(
+        new Path2D(
+          'M176 384V128h112c56 0 96 36 96 88s-40 88-96 88h-48v80h-64zm64-136h44c24 0 38-12 38-32s-14-32-38-32h-44v64z'
+        )
+      )
+    } else {
+      ctx.fillStyle = '#a3e635'
+      ctx.font = `900 320px ${FONT_FAMILY}`
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      ctx.fillText('P', 256, 266)
+    }
+
+    ctx.beginPath()
+    ctx.arc(364, 348, 28, 0, Math.PI * 2)
+    ctx.fillStyle = '#f43f5e'
+    ctx.fill()
+    ctx.restore()
+  }
 
   // PIRRA wordmark + tagline
   ctx.save()
@@ -254,7 +289,7 @@ function drawStoryHeader(ctx: CanvasRenderingContext2D, groupName: string) {
 
   ctx.fillStyle = '#71717a'
   ctx.font = `700 20px ${FONT_FAMILY}`
-  ctx.fillText('APUESTAS SOCIALES', leftX + 106, topY + 54)
+  ctx.fillText('EMPÍRRATE O PAGA', leftX + 106, topY + 54)
   ctx.restore()
 
   // Group name pill on right
@@ -331,7 +366,7 @@ function drawStoryFooterWatermark(ctx: CanvasRenderingContext2D) {
   ctx.fillStyle = '#71717a'
   ctx.font = `600 22px ${FONT_FAMILY}`
   ctx.fillText(
-    'Empírrate con tu grupo · Apuestas entre amigos',
+    'La timba de tu grupo · Sin dinero, con pique',
     STORY_WIDTH / 2,
     1846
   )
@@ -435,7 +470,7 @@ function drawCoverImage(
   ctx.stroke()
   ctx.restore()
 
-  drawPill(ctx, x + 24, y + 24, '📸  FOTO DE PRUEBA', {
+  drawPill(ctx, x + 24, y + 24, '📸  PRUEBA DEL DELITO', {
     font: `800 20px ${FONT_FAMILY}`,
     textColor: '#f4f4f5',
     bgColor: 'rgba(9, 9, 11, 0.72)',
@@ -448,11 +483,12 @@ function drawCoverImage(
 function renderResolvedBetStory(
   ctx: CanvasRenderingContext2D,
   payload: ResolvedBetStoryPayload,
-  proofImage: HTMLImageElement | null = null
+  proofImage: HTMLImageElement | null = null,
+  logoImage: HTMLImageElement | null = null
 ) {
   const hasProof = Boolean(proofImage)
   drawStoryBackground(ctx, 'rgba(163, 230, 53, 0.14)')
-  drawStoryHeader(ctx, payload.groupName)
+  drawStoryHeader(ctx, payload.groupName, logoImage)
 
   const contentX = 84
   const contentW = STORY_WIDTH - contentX * 2
@@ -460,8 +496,8 @@ function renderResolvedBetStory(
 
   // Eyebrow badge
   const eyebrowText = payload.isDaily
-    ? '✨  APUESTA DEL DÍA · RESUELTA'
-    : '✓  APUESTA RESUELTA'
+    ? '✨  APUESTA DEL DÍA · SENTENCIADA'
+    : '✓  APUESTA SENTENCIADA'
   drawPill(ctx, contentX, cursorY, eyebrowText, {
     font: `800 ${hasProof ? 22 : 24}px ${FONT_FAMILY}`,
     textColor: payload.isDaily ? '#fde68a' : '#bef264',
@@ -680,10 +716,11 @@ function renderResolvedBetStory(
 
 function renderWeeklyPodiumStory(
   ctx: CanvasRenderingContext2D,
-  payload: WeeklyPodiumStoryPayload
+  payload: WeeklyPodiumStoryPayload,
+  logoImage: HTMLImageElement | null = null
 ) {
   drawStoryBackground(ctx, 'rgba(244, 63, 94, 0.16)')
-  drawStoryHeader(ctx, payload.groupName)
+  drawStoryHeader(ctx, payload.groupName, logoImage)
 
   const contentX = 84
   const contentW = STORY_WIDTH - contentX * 2
@@ -945,10 +982,13 @@ export async function generateStoryCardPng(payload: StoryCardPayload): Promise<{
 
   let blob: Blob
   if (payload.kind === 'resolved-bet') {
-    const proofImage = payload.proofImageUrl
-      ? await loadStoryImage(payload.proofImageUrl)
-      : null
-    renderResolvedBetStory(ctx, payload, proofImage)
+    const [logoImage, proofImage] = await Promise.all([
+      loadStoryImage('/pwa-192x192.png', 1500),
+      payload.proofImageUrl
+        ? loadStoryImage(payload.proofImageUrl)
+        : Promise.resolve(null),
+    ])
+    renderResolvedBetStory(ctx, payload, proofImage, logoImage)
     try {
       blob = await exportCanvasBlob(canvas)
     } catch {
@@ -960,11 +1000,12 @@ export async function generateStoryCardPng(payload: StoryCardPayload): Promise<{
       if (!fallbackCtx) {
         throw new Error('No se pudo exportar la tarjeta en formato PNG')
       }
-      renderResolvedBetStory(fallbackCtx, payload, null)
+      renderResolvedBetStory(fallbackCtx, payload, null, logoImage)
       blob = await exportCanvasBlob(fallbackCanvas)
     }
   } else {
-    renderWeeklyPodiumStory(ctx, payload)
+    const logoImage = await loadStoryImage('/pwa-192x192.png', 1500)
+    renderWeeklyPodiumStory(ctx, payload, logoImage)
     blob = await exportCanvasBlob(canvas)
   }
 

@@ -372,7 +372,7 @@ export function BetCard({
           {showResolvedWagers && wagers.length > 0 && (
             <div className="space-y-1.5 pt-1">
               <p className="text-[10px] font-bold uppercase tracking-wider text-zinc-500">
-                Qué han elegido tus amigos ({wagers.length})
+                Así se han empirrado ({wagers.length})
               </p>
               {wagers.map((w) => {
                 const isWinner = w.chosen_option === bet.winner_option

@@ -211,9 +211,11 @@ export function AuthScreen({ pendingJoinCode }: AuthScreenProps) {
       <div className="w-full max-w-md space-y-6">
         {/* Branding */}
         <div className="flex flex-col items-center text-center space-y-3">
-          <div className="w-14 h-14 rounded-2xl bg-lime-400 text-zinc-950 font-black text-3xl flex items-center justify-center">
-            P
-          </div>
+          <img
+            src="/favicon.svg"
+            alt="Pirra"
+            className="w-14 h-14 rounded-2xl shrink-0"
+          />
           <div className="flex items-baseline gap-2">
             <h1 className="text-3xl font-black tracking-wider text-zinc-50">
               PIRRA
