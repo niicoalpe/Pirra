@@ -5,10 +5,23 @@ import { cleanupOutdatedCaches, precacheAndRoute } from 'workbox-precaching'
 
 declare let self: ServiceWorkerGlobalScope
 
-self.skipWaiting()
 clientsClaim()
 cleanupOutdatedCaches()
 precacheAndRoute(self.__WB_MANIFEST)
+
+self.addEventListener('message', (event: ExtendableMessageEvent) => {
+  const data: unknown = event.data
+  const isSkipWaiting =
+    data === 'SKIP_WAITING' ||
+    (typeof data === 'object' &&
+      data !== null &&
+      'type' in data &&
+      (data as { type?: unknown }).type === 'SKIP_WAITING')
+
+  if (isSkipWaiting) {
+    void self.skipWaiting()
+  }
+})
 
 interface PushPayload {
   title?: string

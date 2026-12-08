@@ -8,7 +8,11 @@ import {
   UserPen,
   X,
 } from 'lucide-react'
-import { compressAvatarImage } from '../lib/imageUtils'
+import {
+  compressAvatarImage,
+  isLikelyImageFile,
+  validateImageFileSize,
+} from '../lib/imageCompression'
 import { supabase } from '../lib/supabase'
 import type { GroupMember } from '../types/database'
 import { MemberAvatar } from './MemberAvatar'
@@ -77,8 +81,15 @@ export function EditProfileModal({
     setShowPhotoMenu(false)
     if (!file) return
 
-    if (!file.type.startsWith('image/')) {
+    if (!isLikelyImageFile(file)) {
       setError('Selecciona un archivo de imagen válido')
+      return
+    }
+
+    try {
+      validateImageFileSize(file)
+    } catch (err) {
+      setError(errorMessage(err, 'La imagen seleccionada es demasiado pesada'))
       return
     }
 
@@ -125,8 +136,8 @@ export function EditProfileModal({
 
     try {
       if (pendingFile) {
-        const compressed = await compressAvatarImage(pendingFile, 256, 0.82)
-        uploadedPath = `${member.user_id}/${member.group_id}-${Date.now()}.jpg`
+        const compressed = await compressAvatarImage(pendingFile)
+        uploadedPath = `${member.user_id}/${member.group_id}-${Date.now()}.${compressed.extension}`
 
         const { error: uploadError } = await supabase.storage
           .from('avatars')

@@ -120,7 +120,8 @@ export function useGroupRanking(
   currentWeekStart?: string | null,
   currentMemberNickname?: string | null,
   serverStakeLocked?: boolean | null,
-  groupMode?: GroupMode | null
+  groupMode?: GroupMode | null,
+  currentMemberId?: string | null
 ) {
   const isTrip = groupMode === 'trip'
   const effectiveCycleKey = isTrip ? 'trip' : currentWeekStart
@@ -259,11 +260,20 @@ export function useGroupRanking(
           ? `⚖️ ${actorNickname} ha fijado el castigo del viaje: "${updatedGroup.weekly_stake}"`
           : `⚖️ ${actorNickname} ha fijado el castigo semanal: "${updatedGroup.weekly_stake}"`,
         url: '/?tab=ranking',
+        event_type: 'stake_updated',
+        ...(currentMemberId ? { sender_member_id: currentMemberId } : {}),
       })
 
       return updatedGroup
     },
-    [groupId, effectiveCycleKey, currentMemberNickname, stakeLocked, isTrip]
+    [
+      groupId,
+      effectiveCycleKey,
+      currentMemberNickname,
+      currentMemberId,
+      stakeLocked,
+      isTrip,
+    ]
   )
 
   const spinGroupStakeChooser = useCallback(

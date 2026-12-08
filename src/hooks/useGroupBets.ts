@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { compressProofImage } from '../lib/imageUtils'
+import { compressProofImage } from '../lib/imageCompression'
 import { notifyGroupPush } from '../lib/pushNotifications'
 import { supabase } from '../lib/supabase'
 import type {
@@ -187,10 +187,13 @@ async function queryGroupBets(
     const eligibleMemberCount = eligibleMembers.length
 
     const wagerUserIds = new Set(betWagers.map((w) => w.user_id))
+    const eligibleVotedCount = eligibleMembers.filter((m) =>
+      wagerUserIds.has(m.user_id)
+    ).length
     const allMembersVoted =
       eligibleMemberCount > 0 &&
-      (betWagers.length > 0
-        ? eligibleMembers.every((m) => wagerUserIds.has(m.user_id))
+      (myWager !== null || bet.status === 'resolved'
+        ? eligibleVotedCount >= eligibleMemberCount
         : participantCount >= eligibleMemberCount)
 
     const creatorMember = memberByUserId.get(bet.creator_id)
@@ -217,6 +220,61 @@ async function queryGroupBets(
   })
 }
 
+async function verifyAllEligibleVotedDirect(
+  targetGroupId: string,
+  betId: string,
+  currentUserId: string | null
+): Promise<{ everyoneVoted: boolean; betTitle: string } | null> {
+  const [betRes, membersRes, wagersRes] = await Promise.all([
+    supabase
+      .from('bets')
+      .select('id, title, vetoed_member_ids')
+      .eq('id', betId)
+      .maybeSingle(),
+    supabase
+      .from('group_members')
+      .select('id, user_id')
+      .eq('group_id', targetGroupId),
+    supabase.from('wagers').select('user_id').eq('bet_id', betId),
+  ])
+
+  if (betRes.error || !betRes.data || membersRes.error || wagersRes.error) {
+    return null
+  }
+
+  const rawBet = betRes.data as Pick<Bet, 'id' | 'title' | 'vetoed_member_ids'>
+  const members = (membersRes.data ?? []) as Array<
+    Pick<GroupMember, 'id' | 'user_id'>
+  >
+  const vetoedSet = new Set<string>(
+    Array.isArray(rawBet.vetoed_member_ids)
+      ? rawBet.vetoed_member_ids.slice(0, 1)
+      : []
+  )
+  const eligibleMembers = members.filter(
+    (m) => !vetoedSet.has(m.user_id) && !vetoedSet.has(m.id)
+  )
+  const eligibleMemberCount = eligibleMembers.length
+  const wagerUserIds = new Set(
+    ((wagersRes.data ?? []) as Array<Pick<Wager, 'user_id'>>).map(
+      (w) => w.user_id
+    )
+  )
+  if (currentUserId) {
+    wagerUserIds.add(currentUserId)
+  }
+
+  const everyoneVoted =
+    members.length >= 2 &&
+    eligibleMemberCount >= 1 &&
+    eligibleMembers.every((m) => wagerUserIds.has(m.user_id))
+
+  return {
+    everyoneVoted,
+    betTitle: rawBet.title.trim(),
+  }
+}
+
 let realtimeChannelSeq = 0
 
 export function useGroupBets(
@@ -224,7 +282,8 @@ export function useGroupBets(
   userId: string | null,
   onRealtimeBetResolved?: () => void,
   onReactionError?: () => void,
-  currentMemberNickname?: string | null
+  currentMemberNickname?: string | null,
+  currentMemberId?: string | null
 ) {
   const [bets, setBets] = useState<EnrichedBet[]>([])
   const [loadedKey, setLoadedKey] = useState<string | null>(null)
@@ -240,6 +299,7 @@ export function useGroupBets(
     onRealtimeBetResolvedRef.current = onRealtimeBetResolved
   }, [onRealtimeBetResolved])
   const pendingReactionKeysRef = useRef<Set<string>>(new Set())
+  const latestRequestIdRef = useRef(0)
 
   const currentKey = groupId && userId ? `${groupId}:${userId}` : null
   const loading = Boolean(currentKey && loadedKey !== currentKey)
@@ -248,22 +308,22 @@ export function useGroupBets(
     if (!groupId || !userId || !currentKey) return
 
     let cancelled = false
-    let latestRequestId = 0
     let refreshTimer: number | null = null
     let resolvedNotifyTimer: number | null = null
 
     const fetchBets = (silent: boolean) => {
-      const requestId = ++latestRequestId
+      const requestId = ++latestRequestIdRef.current
 
       queryGroupBets(groupId, userId)
         .then((data) => {
-          if (cancelled || requestId !== latestRequestId) return
+          if (cancelled || requestId !== latestRequestIdRef.current) return
+          betsRef.current = data
           setBets(data)
           setError(null)
           setLoadedKey(currentKey)
         })
         .catch((err: unknown) => {
-          if (cancelled || requestId !== latestRequestId) return
+          if (cancelled || requestId !== latestRequestIdRef.current) return
           if (!silent) {
             setError(
               errorMessage(err, 'No se pudieron cargar las apuestas')
@@ -362,23 +422,34 @@ export function useGroupBets(
     }
   }, [groupId, userId, currentKey])
 
-  const refetch = useCallback(async () => {
-    if (!groupId || !userId || !currentKey) return
+  const fetchAndStoreBets = useCallback(async (): Promise<
+    EnrichedBet[] | null
+  > => {
+    if (!groupId || !userId || !currentKey) return null
+    const requestId = ++latestRequestIdRef.current
     setRefreshing(true)
     setError(null)
     try {
       const data = await queryGroupBets(groupId, userId)
-      betsRef.current = data
-      setBets(data)
-      setLoadedKey(currentKey)
+      if (requestId === latestRequestIdRef.current) {
+        betsRef.current = data
+        setBets(data)
+        setLoadedKey(currentKey)
+      }
+      return data
     } catch (err) {
       setError(
         errorMessage(err, 'No se pudieron cargar las apuestas')
       )
+      return null
     } finally {
       setRefreshing(false)
     }
   }, [groupId, userId, currentKey])
+
+  const refetch = useCallback(async (): Promise<void> => {
+    await fetchAndStoreBets()
+  }, [fetchAndStoreBets])
 
   const placeWager = useCallback(
     async (betId: string, option: BetOption, amount: number): Promise<Wager> => {
@@ -394,15 +465,27 @@ export function useGroupBets(
 
       const cachedBet = betsRef.current.find((item) => item.bet.id === betId)
 
-      await refetch()
+      const freshBets = await fetchAndStoreBets()
+      const refreshedBet = freshBets?.find((item) => item.bet.id === betId)
 
-      const refreshedBet = betsRef.current.find(
-        (item) => item.bet.id === betId
-      )
       const targetGroupId =
         refreshedBet?.bet.group_id ?? cachedBet?.bet.group_id ?? groupId
+
+      let directCheck: { everyoneVoted: boolean; betTitle: string } | null =
+        null
+      if (!refreshedBet && targetGroupId) {
+        directCheck = await verifyAllEligibleVotedDirect(
+          targetGroupId,
+          betId,
+          userId
+        ).catch(() => null)
+      }
+
       const betTitle =
-        refreshedBet?.bet.title?.trim() || cachedBet?.bet.title?.trim() || ''
+        refreshedBet?.bet.title?.trim() ||
+        directCheck?.betTitle ||
+        cachedBet?.bet.title?.trim() ||
+        ''
       const actorNickname =
         currentMemberNickname?.trim() ||
         refreshedBet?.myWager?.nickname?.trim() ||
@@ -417,18 +500,26 @@ export function useGroupBets(
           refreshedBet !== undefined
             ? refreshedBet.groupMemberCount >= 2 &&
               refreshedBet.eligibleMemberCount >= 1 &&
-              refreshedBet.allMembersVoted
-            : Boolean(
-                cachedBet &&
-                  cachedBet.groupMemberCount >= 2 &&
-                  cachedBet.eligibleMemberCount >= 1 &&
-                  cachedBet.participantCount + (cachedBet.myWager ? 0 : 1) >=
-                    cachedBet.eligibleMemberCount
-              )
+              (refreshedBet.myWager !== null
+                ? refreshedBet.allMembersVoted
+                : refreshedBet.participantCount + 1 >=
+                  refreshedBet.eligibleMemberCount)
+            : directCheck !== null
+              ? directCheck.everyoneVoted
+              : Boolean(
+                  cachedBet &&
+                    cachedBet.groupMemberCount >= 2 &&
+                    cachedBet.eligibleMemberCount >= 1 &&
+                    cachedBet.participantCount + (cachedBet.myWager ? 0 : 1) >=
+                      cachedBet.eligibleMemberCount
+                )
 
         if (everyoneVoted) {
           notifyGroupPush({
             group_id: targetGroupId,
+            bet_id: betId,
+            event_type: 'all_voted',
+            ...(currentMemberId ? { sender_member_id: currentMemberId } : {}),
             title: 'Pirra',
             body: `⏰ Ya habéis apostado todos en "${betTitle}". En cuanto pase, ¡entra y resuélvela!`,
             url: '/',
@@ -436,6 +527,9 @@ export function useGroupBets(
         } else {
           notifyGroupPush({
             group_id: targetGroupId,
+            bet_id: betId,
+            event_type: 'wager_placed',
+            ...(currentMemberId ? { sender_member_id: currentMemberId } : {}),
             title: 'Pirra',
             body: `🔥 ${actorNickname} se ha empirrado en "${betTitle}"`,
             url: '/',
@@ -445,7 +539,7 @@ export function useGroupBets(
 
       return data as Wager
     },
-    [currentMemberNickname, groupId, refetch, userId]
+    [currentMemberId, currentMemberNickname, fetchAndStoreBets, groupId, userId]
   )
 
   const createBet = useCallback(
@@ -479,6 +573,9 @@ export function useGroupBets(
 
       notifyGroupPush({
         group_id: createdBet.group_id,
+        bet_id: createdBet.id,
+        event_type: 'bet_created',
+        ...(currentMemberId ? { sender_member_id: currentMemberId } : {}),
         title: createdBet.is_daily
           ? '🔥 ¡Nueva Apuesta del Día!'
           : '🎲 ¡Nueva apuesta en tu grupo!',
@@ -486,10 +583,10 @@ export function useGroupBets(
         url: '/',
       })
 
-      await refetch()
+      await fetchAndStoreBets()
       return createdBet
     },
-    [groupId, refetch]
+    [currentMemberId, fetchAndStoreBets, groupId]
   )
 
   const resolveBet = useCallback(
@@ -507,7 +604,7 @@ export function useGroupBets(
         if (!effectiveGroupId) {
           throw new Error('No hay ningún grupo activo seleccionado')
         }
-        const compressed = await compressProofImage(proofFile, 1080, 0.82)
+        const compressed = await compressProofImage(proofFile)
         const suffix = Math.random().toString(36).slice(2, 8)
         uploadedPath = `${effectiveGroupId}/${betId}/${Date.now()}-${suffix}.${compressed.extension}`
 
@@ -550,11 +647,11 @@ export function useGroupBets(
 
       const resolvedBet = data as Bet
 
-      await refetch()
+      const freshBets = await fetchAndStoreBets()
 
-      const refreshedBet = betsRef.current.find(
-        (item) => item.bet.id === betId
-      )
+      const refreshedBet =
+        freshBets?.find((item) => item.bet.id === betId) ??
+        betsRef.current.find((item) => item.bet.id === betId)
       const rawResolverNickname =
         currentMemberNickname?.trim() ||
         refreshedBet?.resolverNickname?.trim() ||
@@ -568,6 +665,9 @@ export function useGroupBets(
 
       notifyGroupPush({
         group_id: resolvedBet.group_id,
+        bet_id: resolvedBet.id,
+        event_type: 'bet_resolved',
+        ...(currentMemberId ? { sender_member_id: currentMemberId } : {}),
         title: '⚖️ ¡Apuesta resuelta!',
         body: `🏁 @${cleanResolverNickname} ha resuelto "${resolvedBet.title.trim()}". ¡Entra a ver qué votó cada uno y quién ganó!`,
         url: '/?tab=resueltas',
@@ -575,7 +675,7 @@ export function useGroupBets(
 
       return resolvedBet
     },
-    [currentMemberNickname, groupId, refetch, userId]
+    [currentMemberId, currentMemberNickname, fetchAndStoreBets, groupId, userId]
   )
 
   const toggleReaction = useCallback(

@@ -4,6 +4,7 @@ import { usePirraSession } from './hooks/usePirraSession'
 import { type CreateBetInput, useGroupBets } from './hooks/useGroupBets'
 import { useGroupRanking } from './hooks/useGroupRanking'
 import { usePwaInstall } from './hooks/usePwaInstall'
+import { usePwaUpdate } from './hooks/usePwaUpdate'
 import { useRouletteSpunThisWeek } from './lib/rouletteStorage'
 import type { BetOption } from './types/database'
 import { AuthScreen } from './components/AuthScreen'
@@ -19,6 +20,7 @@ import { HowItWorksModal } from './components/HowItWorksModal'
 import { IosInstallModal } from './components/IosInstallModal'
 import { PasswordRecoveryModal } from './components/PasswordRecoveryModal'
 import { PunishmentRouletteModal } from './components/PunishmentRouletteModal'
+import { PwaUpdateBanner } from './components/PwaUpdateBanner'
 
 type Tab = 'apuestas' | 'crear' | 'ranking'
 
@@ -46,6 +48,11 @@ export function App() {
 
   const { canInstall, showIosModal, closeIosModal, promptInstall } =
     usePwaInstall()
+  const {
+    updateAvailable: pwaUpdateAvailable,
+    updating: pwaUpdating,
+    applyUpdate: applyPwaUpdate,
+  } = usePwaUpdate()
 
   const [activeTab, setActiveTab] = useState<Tab>(() => {
     if (typeof window === 'undefined') return 'apuestas'
@@ -123,7 +130,8 @@ export function App() {
     activeMembership?.group.current_week_start ?? null,
     activeMembership?.member.nickname ?? null,
     serverStakeLocked,
-    activeMembership?.group.mode ?? null
+    activeMembership?.group.mode ?? null,
+    activeMembership?.member.id ?? null
   )
 
   const handleBalanceChanged = useCallback(async () => {
@@ -154,7 +162,8 @@ export function App() {
     user?.id ?? null,
     handleRealtimeBetResolved,
     handleReactionError,
-    activeMembership?.member.nickname ?? null
+    activeMembership?.member.nickname ?? null,
+    activeMembership?.member.id ?? null
   )
 
   const isActiveGroupTrip = activeMembership?.group.mode === 'trip'
@@ -213,7 +222,19 @@ export function App() {
   }
 
   if (!user) {
-    return <AuthScreen pendingJoinCode={pendingJoinCode} />
+    return (
+      <div className="min-h-dvh bg-[#09090b] text-zinc-100 flex flex-col">
+        <PwaUpdateBanner
+          visible={pwaUpdateAvailable}
+          updating={pwaUpdating}
+          onUpdate={() => {
+            void applyPwaUpdate()
+          }}
+          withSafeAreaTop
+        />
+        <AuthScreen pendingJoinCode={pendingJoinCode} />
+      </div>
+    )
   }
 
   if (!activeMembership && groupsError) {
@@ -251,8 +272,16 @@ export function App() {
 
   if (!activeMembership) {
     return (
-      <>
+      <div className="min-h-dvh bg-[#09090b] text-zinc-100 flex flex-col">
         <Toast message={toast?.message ?? null} toastKey={toast?.id} />
+        <PwaUpdateBanner
+          visible={pwaUpdateAvailable}
+          updating={pwaUpdating}
+          onUpdate={() => {
+            void applyPwaUpdate()
+          }}
+          withSafeAreaTop
+        />
         <GroupOnboarding
           initialInviteCode={pendingJoinCode}
           defaultNickname={suggestedNickname}
@@ -270,7 +299,7 @@ export function App() {
             onClose={clearPasswordRecovery}
           />
         )}
-      </>
+      </div>
     )
   }
 
@@ -327,6 +356,14 @@ export function App() {
           onOpenLeaveGroup={() => setShowLeaveGroupModal(true)}
           onOpenDeleteGroup={() => setShowDeleteGroupModal(true)}
           onSignOut={signOut}
+        />
+
+        <PwaUpdateBanner
+          visible={pwaUpdateAvailable}
+          updating={pwaUpdating}
+          onUpdate={() => {
+            void applyPwaUpdate()
+          }}
         />
 
         {/* Contenido principal */}

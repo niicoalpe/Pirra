@@ -264,11 +264,21 @@ export async function subscribeUserToPush(userId: string): Promise<void> {
   }
 }
 
+export type PushEventType =
+  | 'bet_created'
+  | 'wager_placed'
+  | 'all_voted'
+  | 'bet_resolved'
+  | 'stake_updated'
+
 export interface SendPushPayload {
   group_id: string
   title: string
   body: string
   url: string
+  bet_id?: string
+  sender_member_id?: string
+  event_type?: PushEventType
 }
 
 export function notifyGroupPush(payload: SendPushPayload): void {

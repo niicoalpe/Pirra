@@ -8,7 +8,12 @@ import {
   Trash2,
   X,
 } from 'lucide-react'
-import { formatFileSize } from '../lib/imageUtils'
+import {
+  compressProofImage,
+  formatFileSize,
+  isLikelyImageFile,
+  validateImageFileSize,
+} from '../lib/imageCompression'
 import type { Bet, BetOption } from '../types/database'
 import { errorMessage } from '../lib/errors'
 
@@ -65,8 +70,15 @@ export function ResolveBetModal({
     setError(null)
     if (!selected) return
 
-    if (!selected.type.startsWith('image/')) {
+    if (!isLikelyImageFile(selected)) {
       setError('Selecciona un archivo de imagen válido')
+      return
+    }
+
+    try {
+      validateImageFileSize(selected)
+    } catch (err) {
+      setError(errorMessage(err, 'La imagen seleccionada es demasiado pesada'))
       return
     }
 
@@ -93,7 +105,10 @@ export function ResolveBetModal({
     setSubmitting(true)
     setError(null)
     try {
-      await onConfirm(bet.id, winnerOption, proofFile)
+      const preparedProofFile = proofFile
+        ? (await compressProofImage(proofFile)).file
+        : null
+      await onConfirm(bet.id, winnerOption, preparedProofFile)
       onClose()
     } catch (err) {
       setError(
@@ -268,7 +283,7 @@ export function ResolveBetModal({
                       {proofFile.name}
                     </p>
                     <p className="text-[10px] text-zinc-500">
-                      {formatFileSize(proofFile.size)} · Se optimizará a máx. 1080px
+                      {formatFileSize(proofFile.size)} · Se optimizará a máx. 1200px (WebP)
                     </p>
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">
@@ -307,7 +322,7 @@ export function ResolveBetModal({
                     Hacer foto o subir imagen de prueba
                   </p>
                   <p className="text-[11px] text-zinc-500">
-                    Se comprime automáticamente a máx. 1080px antes de subir
+                    Se comprime automáticamente a máx. 1200px antes de subir
                   </p>
                 </div>
               </button>
