@@ -1,7 +1,9 @@
 {
   "name": "pirra",
   "private": true,
-  "version": "0.0.0",
+  "version": "1.0.0",
+  "description": "PWA social de predicciones y retos entre amigos con puntos virtuales, modo sin spoilers, Web Push y Supabase",
+  "license": "MIT",
   "type": "module",
   "scripts": {
     "dev": "vite",

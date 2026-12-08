@@ -14,11 +14,35 @@
 import { createClient } from 'npm:@supabase/supabase-js@2'
 import * as webpush from 'npm:web-push'
 
-const corsHeaders: Record<string, string> = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers':
-    'authorization, x-client-info, apikey, content-type, x-cron-secret',
-  'Access-Control-Allow-Methods': 'POST, OPTIONS',
+const DEFAULT_ALLOWED_ORIGINS = [
+  'https://pirra.pages.dev',
+  'http://localhost:5173',
+  'http://127.0.0.1:5173',
+]
+
+function getAllowedOrigins(): string[] {
+  const raw = cleanEnvValue(Deno.env.get('ALLOWED_ORIGINS'))
+  if (!raw) return DEFAULT_ALLOWED_ORIGINS
+  const parsed = raw
+    .split(',')
+    .map((origin) => origin.trim().replace(/\/+$/, ''))
+    .filter(Boolean)
+  return parsed.length > 0 ? parsed : DEFAULT_ALLOWED_ORIGINS
+}
+
+function getCorsHeaders(req: Request): Record<string, string> {
+  const allowedOrigins = getAllowedOrigins()
+  const origin = req.headers.get('Origin')?.trim().replace(/\/+$/, '') ?? ''
+  const headers: Record<string, string> = {
+    'Access-Control-Allow-Headers':
+      'authorization, x-client-info, apikey, content-type, x-cron-secret',
+    'Access-Control-Allow-Methods': 'POST, OPTIONS',
+    Vary: 'Origin',
+  }
+  if (origin && allowedOrigins.includes(origin)) {
+    headers['Access-Control-Allow-Origin'] = origin
+  }
+  return headers
 }
 
 type PushEventType =
@@ -213,16 +237,6 @@ function cleanEnvValue(value: string | undefined): string {
   return value.trim().replace(/^["']|["']$/g, '')
 }
 
-function jsonResponse(data: Record<string, unknown>, status = 200): Response {
-  return new Response(JSON.stringify(data), {
-    status,
-    headers: {
-      ...corsHeaders,
-      'Content-Type': 'application/json',
-    },
-  })
-}
-
 function getErrorStatusCode(reason: unknown): number | null {
   if (typeof reason !== 'object' || reason === null) {
     return null
@@ -246,6 +260,20 @@ if (vapidPublicKey && vapidPrivateKey) {
 }
 
 Deno.serve(async (req: Request): Promise<Response> => {
+  const corsHeaders = getCorsHeaders(req)
+
+  const jsonResponse = (
+    data: Record<string, unknown>,
+    status = 200
+  ): Response =>
+    new Response(JSON.stringify(data), {
+      status,
+      headers: {
+        ...corsHeaders,
+        'Content-Type': 'application/json',
+      },
+    })
+
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders })
   }
