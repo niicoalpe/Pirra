@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { RealtimeChannel } from '@supabase/supabase-js'
 import { notifyGroupPush } from '../lib/pushNotifications'
 import { supabase } from '../lib/supabase'
 import type {
@@ -115,6 +116,12 @@ async function queryGroupRanking(groupId: string): Promise<RankingData> {
   }
 }
 
+let rankingChannelSeq = 0
+const RANKING_REALTIME_DEBOUNCE_MS = 200
+const RANKING_FOREGROUND_COOLDOWN_MS = 3500
+const RANKING_RETRY_BASE_MS = 1500
+const RANKING_RETRY_MAX_MS = 15000
+
 export function useGroupRanking(
   groupId: string | null,
   currentWeekStart?: string | null,
@@ -133,6 +140,7 @@ export function useGroupRanking(
   const [chooserMap, setChooserMap] = useState<StoredChooserMap>(() =>
     readStoredChooserMap()
   )
+  const latestRequestIdRef = useRef(0)
 
   useEffect(() => {
     if (typeof window === 'undefined') return
@@ -164,41 +172,270 @@ export function useGroupRanking(
     if (!groupId) return
 
     let cancelled = false
+    let refreshTimer: number | null = null
+    let reconnectTimer: number | null = null
+    let activeChannel: RealtimeChannel | null = null
+    let isSettingUpChannel = false
+    let subscribeAttemptId = 0
+    let retryCount = 0
+    let hasSubscribedOnce = false
+    let lastSyncAt = Date.now()
 
-    queryGroupRanking(groupId)
-      .then((data) => {
-        if (cancelled) return
-        setMembers(data.members)
-        setHistory(data.history)
-        setError(null)
-        setLoadedGroupId(groupId)
-      })
-      .catch((err: unknown) => {
-        if (cancelled) return
-        setError(
-          errorMessage(err, 'No se pudo cargar el ranking')
+    const fetchRanking = (silent: boolean) => {
+      const requestId = ++latestRequestIdRef.current
+
+      queryGroupRanking(groupId)
+        .then((data) => {
+          if (cancelled || requestId !== latestRequestIdRef.current) return
+          lastSyncAt = Date.now()
+          setMembers(data.members)
+          setHistory(data.history)
+          setError(null)
+          setLoadedGroupId(groupId)
+        })
+        .catch((err: unknown) => {
+          if (cancelled || requestId !== latestRequestIdRef.current) return
+          lastSyncAt = 0
+          if (!silent) {
+            setError(errorMessage(err, 'No se pudo cargar el ranking'))
+            setLoadedGroupId(groupId)
+          }
+        })
+    }
+
+    const scheduleRealtimeRefresh = () => {
+      if (cancelled) return
+      if (refreshTimer !== null) {
+        window.clearTimeout(refreshTimer)
+      }
+      refreshTimer = window.setTimeout(() => {
+        refreshTimer = null
+        fetchRanking(true)
+      }, RANKING_REALTIME_DEBOUNCE_MS)
+    }
+
+    const teardownActiveChannel = () => {
+      if (activeChannel) {
+        const previous = activeChannel
+        activeChannel = null
+        void supabase.removeChannel(previous)
+      }
+    }
+
+    const isChannelHealthyOrConnecting = (): boolean => {
+      if (isSettingUpChannel) return true
+      if (!activeChannel) return false
+      if (activeChannel.state === 'joined') {
+        return supabase.realtime.isConnected()
+      }
+      if (activeChannel.state === 'joining') {
+        return (
+          supabase.realtime.isConnected() || supabase.realtime.isConnecting()
         )
-        setLoadedGroupId(groupId)
+      }
+      return false
+    }
+
+    const scheduleChannelReconnect = () => {
+      if (cancelled || reconnectTimer !== null) return
+      if (
+        typeof document !== 'undefined' &&
+        document.visibilityState === 'hidden'
+      ) {
+        return
+      }
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        return
+      }
+
+      const delay = Math.min(
+        RANKING_RETRY_MAX_MS,
+        RANKING_RETRY_BASE_MS * Math.pow(2, retryCount)
+      )
+      retryCount = Math.min(retryCount + 1, 5)
+      reconnectTimer = window.setTimeout(() => {
+        reconnectTimer = null
+        if (!cancelled) {
+          void setupRealtimeChannel()
+        }
+      }, delay)
+    }
+
+    const setupRealtimeChannel = async (): Promise<void> => {
+      if (cancelled) return
+      const attemptId = ++subscribeAttemptId
+      isSettingUpChannel = true
+
+      if (reconnectTimer !== null) {
+        window.clearTimeout(reconnectTimer)
+        reconnectTimer = null
+      }
+
+      teardownActiveChannel()
+
+      try {
+        const { data: sessionData } = await supabase.auth.getSession()
+        if (cancelled || attemptId !== subscribeAttemptId) {
+          return
+        }
+        const accessToken = sessionData.session?.access_token
+        if (accessToken) {
+          await supabase.realtime.setAuth(accessToken)
+        }
+      } catch {
+        // Proceed with subscription even if getSession fails transiently
+      } finally {
+        if (attemptId === subscribeAttemptId) {
+          isSettingUpChannel = false
+        }
+      }
+
+      if (cancelled || attemptId !== subscribeAttemptId) return
+
+      const channel = supabase
+        .channel(`group-ranking:${groupId}:${++rankingChannelSeq}`)
+        .on(
+          'postgres_changes',
+          {
+            event: '*',
+            schema: 'public',
+            table: 'group_members',
+            filter: `group_id=eq.${groupId}`,
+          },
+          scheduleRealtimeRefresh
+        )
+
+      activeChannel = channel
+
+      channel.subscribe((status) => {
+        if (cancelled || activeChannel !== channel) return
+
+        if (status === 'SUBSCRIBED') {
+          retryCount = 0
+          if (hasSubscribedOnce) {
+            scheduleRealtimeRefresh()
+          }
+          hasSubscribedOnce = true
+        } else if (
+          status === 'CHANNEL_ERROR' ||
+          status === 'TIMED_OUT' ||
+          status === 'CLOSED'
+        ) {
+          scheduleChannelReconnect()
+        }
       })
+    }
+
+    fetchRanking(false)
+    void setupRealtimeChannel()
+
+    const {
+      data: { subscription: authSubscription },
+    } = supabase.auth.onAuthStateChange((event, nextSession) => {
+      if (cancelled) return
+      if (
+        (event === 'TOKEN_REFRESHED' || event === 'SIGNED_IN') &&
+        nextSession?.access_token
+      ) {
+        void supabase.realtime.setAuth(nextSession.access_token)
+        if (!isChannelHealthyOrConnecting()) {
+          retryCount = 0
+          void setupRealtimeChannel()
+        }
+      }
+    })
+
+    const handleForegroundResume = () => {
+      if (cancelled) return
+      if (
+        typeof document !== 'undefined' &&
+        document.visibilityState === 'hidden'
+      ) {
+        return
+      }
+
+      if (!isChannelHealthyOrConnecting()) {
+        retryCount = 0
+        void setupRealtimeChannel()
+      }
+
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        return
+      }
+
+      const now = Date.now()
+      if (now - lastSyncAt < RANKING_FOREGROUND_COOLDOWN_MS) {
+        return
+      }
+      lastSyncAt = now
+      fetchRanking(true)
+    }
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        handleForegroundResume()
+      }
+    }
+
+    const handleOnline = () => {
+      if (cancelled) return
+      retryCount = 0
+      if (!isChannelHealthyOrConnecting()) {
+        void setupRealtimeChannel()
+      }
+      const now = Date.now()
+      if (now - lastSyncAt >= 1000) {
+        lastSyncAt = now
+        fetchRanking(true)
+      }
+    }
+
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange)
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('focus', handleForegroundResume)
+      window.addEventListener('online', handleOnline)
+    }
 
     return () => {
       cancelled = true
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange)
+      }
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('focus', handleForegroundResume)
+        window.removeEventListener('online', handleOnline)
+      }
+      authSubscription.unsubscribe()
+      if (refreshTimer !== null) {
+        window.clearTimeout(refreshTimer)
+      }
+      if (reconnectTimer !== null) {
+        window.clearTimeout(reconnectTimer)
+      }
+      teardownActiveChannel()
     }
   }, [groupId])
 
   const refetch = useCallback(async () => {
     if (!groupId) return
+    const requestId = ++latestRequestIdRef.current
     setRefreshing(true)
     setError(null)
     try {
       const data = await queryGroupRanking(groupId)
-      setMembers(data.members)
-      setHistory(data.history)
-      setLoadedGroupId(groupId)
+      if (requestId === latestRequestIdRef.current) {
+        setMembers(data.members)
+        setHistory(data.history)
+        setLoadedGroupId(groupId)
+      }
     } catch (err) {
-      setError(
-        errorMessage(err, 'No se pudo cargar el ranking')
-      )
+      if (requestId === latestRequestIdRef.current) {
+        setError(
+          errorMessage(err, 'No se pudo cargar el ranking')
+        )
+      }
     } finally {
       setRefreshing(false)
     }

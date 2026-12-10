@@ -419,22 +419,15 @@ function loadStoryImage(
   })
 }
 
-function drawCoverImage(
-  ctx: CanvasRenderingContext2D,
-  img: HTMLImageElement,
+function computeCoverRect(
+  imgWidth: number,
+  imgHeight: number,
   x: number,
   y: number,
   w: number,
-  h: number,
-  radius: number
-) {
-  ctx.save()
-  drawRoundedRect(ctx, x, y, w, h, radius)
-  ctx.fillStyle = '#18181b'
-  ctx.fill()
-  ctx.clip()
-
-  const imgRatio = img.naturalWidth / img.naturalHeight
+  h: number
+): { drawX: number; drawY: number; drawW: number; drawH: number } {
+  const imgRatio = imgWidth / imgHeight
   const boxRatio = w / h
   let drawW = w
   let drawH = h
@@ -450,6 +443,139 @@ function drawCoverImage(
     drawH = w / imgRatio
     drawY = y - (drawH - h) / 2
   }
+
+  return { drawX, drawY, drawW, drawH }
+}
+
+function drawBlurredCoverBackdrop(
+  ctx: CanvasRenderingContext2D,
+  img: HTMLImageElement,
+  x: number,
+  y: number,
+  w: number,
+  h: number
+) {
+  const bleed = 28
+  const targetX = x - bleed
+  const targetY = y - bleed
+  const targetW = w + bleed * 2
+  const targetH = h + bleed * 2
+  const { drawX, drawY, drawW, drawH } = computeCoverRect(
+    img.naturalWidth,
+    img.naturalHeight,
+    targetX,
+    targetY,
+    targetW,
+    targetH
+  )
+
+  // Two-pass offscreen downscale provides a smooth blurred backdrop even in
+  // browsers/WebViews where ctx.filter is unsupported or ignored.
+  let blurredBuffer: HTMLCanvasElement | null = null
+  if (typeof document !== 'undefined') {
+    try {
+      const midW = 180
+      const midH = Math.max(90, Math.round((midW * targetH) / targetW))
+      const smallW = 44
+      const smallH = Math.max(24, Math.round((smallW * targetH) / targetW))
+
+      const midCanvas = document.createElement('canvas')
+      midCanvas.width = midW
+      midCanvas.height = midH
+      const midCtx = midCanvas.getContext('2d')
+
+      const smallCanvas = document.createElement('canvas')
+      smallCanvas.width = smallW
+      smallCanvas.height = smallH
+      const smallCtx = smallCanvas.getContext('2d')
+
+      if (midCtx && smallCtx) {
+        midCtx.imageSmoothingEnabled = true
+        midCtx.imageSmoothingQuality = 'high'
+        const scaleX = midW / targetW
+        const scaleY = midH / targetH
+        midCtx.drawImage(
+          img,
+          (drawX - targetX) * scaleX,
+          (drawY - targetY) * scaleY,
+          drawW * scaleX,
+          drawH * scaleY
+        )
+
+        smallCtx.imageSmoothingEnabled = true
+        smallCtx.imageSmoothingQuality = 'high'
+        smallCtx.drawImage(midCanvas, 0, 0, smallW, smallH)
+        blurredBuffer = smallCanvas
+      }
+    } catch {
+      blurredBuffer = null
+    }
+  }
+
+  ctx.save()
+  ctx.imageSmoothingEnabled = true
+  ctx.imageSmoothingQuality = 'high'
+  const supportsCanvasFilter =
+    'filter' in ctx && typeof ctx.filter === 'string'
+  if (supportsCanvasFilter) {
+    try {
+      ctx.filter = blurredBuffer ? 'blur(18px)' : 'blur(28px)'
+    } catch {
+      // Ignore if browser rejects filter assignment
+    }
+  }
+
+  if (blurredBuffer) {
+    ctx.drawImage(blurredBuffer, targetX, targetY, targetW, targetH)
+  } else {
+    ctx.drawImage(img, drawX, drawY, drawW, drawH)
+  }
+
+  if (supportsCanvasFilter) {
+    try {
+      ctx.filter = 'none'
+    } catch {
+      // Ignore
+    }
+  }
+  ctx.restore()
+
+  // Darken backdrop so the foreground contain photo stands out crisply
+  ctx.fillStyle = 'rgba(9, 9, 11, 0.54)'
+  ctx.fillRect(x, y, w, h)
+
+  const vignette = ctx.createLinearGradient(x, y, x, y + h)
+  vignette.addColorStop(0, 'rgba(9, 9, 11, 0.44)')
+  vignette.addColorStop(0.22, 'rgba(9, 9, 11, 0.08)')
+  vignette.addColorStop(0.8, 'rgba(9, 9, 11, 0.08)')
+  vignette.addColorStop(1, 'rgba(9, 9, 11, 0.36)')
+  ctx.fillStyle = vignette
+  ctx.fillRect(x, y, w, h)
+}
+
+function drawCoverImage(
+  ctx: CanvasRenderingContext2D,
+  img: HTMLImageElement,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  radius: number
+) {
+  ctx.save()
+  drawRoundedRect(ctx, x, y, w, h, radius)
+  ctx.fillStyle = '#18181b'
+  ctx.fill()
+  ctx.clip()
+
+  const { drawX, drawY, drawW, drawH } = computeCoverRect(
+    img.naturalWidth,
+    img.naturalHeight,
+    x,
+    y,
+    w,
+    h
+  )
 
   ctx.drawImage(img, drawX, drawY, drawW, drawH)
 
@@ -480,6 +606,117 @@ function drawCoverImage(
   })
 }
 
+function drawPortraitProofImage(
+  ctx: CanvasRenderingContext2D,
+  img: HTMLImageElement,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  radius: number
+) {
+  const badgeText = '📸  PRUEBA DEL DELITO'
+  const badgeFont = `800 20px ${FONT_FAMILY}`
+  const badgeHeight = 44
+  const badgePaddingX = 20
+  const badgeX = x + 22
+  const badgeY = y + 18
+
+  ctx.save()
+  ctx.font = badgeFont
+  const badgeWidth = Math.ceil(
+    ctx.measureText(badgeText).width + badgePaddingX * 2
+  )
+  ctx.restore()
+
+  ctx.save()
+  drawRoundedRect(ctx, x, y, w, h, radius)
+  ctx.fillStyle = '#18181b'
+  ctx.fill()
+  ctx.clip()
+
+  drawBlurredCoverBackdrop(ctx, img, x, y, w, h)
+
+  // Compute centered contain rect without ever letting the corner badge cover the main photo
+  const padX = 28
+  const padY = 22
+  const availW = Math.max(160, w - padX * 2)
+  const fullAvailH = Math.max(160, h - padY * 2)
+  const fullScale = Math.min(
+    availW / img.naturalWidth,
+    fullAvailH / img.naturalHeight
+  )
+  let drawW = Math.round(img.naturalWidth * fullScale)
+  let drawH = Math.round(img.naturalHeight * fullScale)
+  let drawX = Math.round(x + (w - drawW) / 2)
+  let drawY = Math.round(y + (h - drawH) / 2)
+
+  const badgeSafeRight = badgeX + badgeWidth + 14
+  const badgeSafeBottom = badgeY + badgeHeight + 14
+  if (drawX < badgeSafeRight && drawY < badgeSafeBottom) {
+    const safeTop = badgeSafeBottom
+    const safeBottom = y + h - padY
+    const safeAvailH = Math.max(160, safeBottom - safeTop)
+    const safeScale = Math.min(
+      availW / img.naturalWidth,
+      safeAvailH / img.naturalHeight
+    )
+    drawW = Math.round(img.naturalWidth * safeScale)
+    drawH = Math.round(img.naturalHeight * safeScale)
+    drawX = Math.round(x + (w - drawW) / 2)
+    drawY = Math.round(safeTop + (safeAvailH - drawH) / 2)
+  }
+
+  const innerRadius = 22
+
+  // Elevation shadow behind the full contain photo
+  ctx.save()
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.52)'
+  ctx.shadowBlur = 28
+  ctx.shadowOffsetY = 8
+  drawRoundedRect(ctx, drawX, drawY, drawW, drawH, innerRadius)
+  ctx.fillStyle = '#09090b'
+  ctx.fill()
+  ctx.restore()
+
+  // Crisp full uncropped portrait photo with subtle rounded corners
+  ctx.save()
+  drawRoundedRect(ctx, drawX, drawY, drawW, drawH, innerRadius)
+  ctx.clip()
+  ctx.imageSmoothingEnabled = true
+  ctx.imageSmoothingQuality = 'high'
+  ctx.drawImage(img, drawX, drawY, drawW, drawH)
+  ctx.restore()
+
+  // Subtle inner frame border
+  ctx.save()
+  drawRoundedRect(ctx, drawX, drawY, drawW, drawH, innerRadius)
+  ctx.lineWidth = 1.5
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.2)'
+  ctx.stroke()
+  ctx.restore()
+
+  // Outer clip restore
+  ctx.restore()
+
+  // Clean outer border matching Story style
+  ctx.save()
+  drawRoundedRect(ctx, x, y, w, h, radius)
+  ctx.lineWidth = 2.5
+  ctx.strokeStyle = 'rgba(163, 230, 53, 0.35)'
+  ctx.stroke()
+  ctx.restore()
+
+  drawPill(ctx, badgeX, badgeY, badgeText, {
+    font: badgeFont,
+    textColor: '#f4f4f5',
+    bgColor: 'rgba(9, 9, 11, 0.78)',
+    borderColor: 'rgba(255, 255, 255, 0.24)',
+    height: badgeHeight,
+    paddingX: badgePaddingX,
+  })
+}
+
 function renderResolvedBetStory(
   ctx: CanvasRenderingContext2D,
   payload: ResolvedBetStoryPayload,
@@ -487,17 +724,254 @@ function renderResolvedBetStory(
   logoImage: HTMLImageElement | null = null
 ) {
   const hasProof = Boolean(proofImage)
+  const isPortraitProof = Boolean(
+    proofImage && proofImage.naturalHeight > proofImage.naturalWidth
+  )
   drawStoryBackground(ctx, 'rgba(163, 230, 53, 0.14)')
   drawStoryHeader(ctx, payload.groupName, logoImage)
 
   const contentX = 84
   const contentW = STORY_WIDTH - contentX * 2
-  let cursorY = hasProof ? 228 : 264
-
-  // Eyebrow badge
   const eyebrowText = payload.isDaily
     ? '✨  APUESTA DEL DÍA · SENTENCIADA'
     : '✓  APUESTA SENTENCIADA'
+  const hasParticipants =
+    typeof payload.participantCount === 'number' && payload.participantCount > 0
+
+  if (isPortraitProof && proofImage) {
+    const headerSafeTop = 214
+    const footerSafeBottom = 1630
+    const usableSpan = footerSafeBottom - headerSafeTop
+
+    const eyebrowH = 50
+    const gapAfterEyebrow = 22
+
+    const titleFontSize =
+      payload.title.length > 85 ? 40 : payload.title.length > 48 ? 46 : 50
+    const titleLineHeight = Math.round(titleFontSize * 1.18)
+    ctx.save()
+    ctx.font = `900 ${titleFontSize}px ${FONT_FAMILY}`
+    const titleLines = wrapText(ctx, payload.title, contentW, 3)
+    ctx.restore()
+    const titleBlockH = titleLines.length * titleLineHeight
+
+    const creatorBlockH = payload.creatorNickname ? 36 : 6
+
+    const winnerFontSize = payload.winnerLabel.length > 36 ? 38 : 44
+    const winnerLineHeight = Math.round(winnerFontSize * 1.18)
+    ctx.save()
+    ctx.font = `900 ${winnerFontSize}px ${FONT_FAMILY}`
+    const winnerLines = wrapText(ctx, payload.winnerLabel, contentW - 104, 2)
+    ctx.restore()
+    const winnerCardH = 84 + winnerLines.length * winnerLineHeight + 28
+
+    const potCardH = hasParticipants ? 196 : 168
+
+    const baseGapBeforeWinner = 18
+    const baseGapBeforeProof = 24
+    const baseGapAfterProof = 24
+
+    const fixedHeight =
+      eyebrowH +
+      gapAfterEyebrow +
+      titleBlockH +
+      creatorBlockH +
+      baseGapBeforeWinner +
+      winnerCardH +
+      baseGapBeforeProof +
+      baseGapAfterProof +
+      potCardH
+
+    const proofH = Math.min(780, Math.max(360, usableSpan - fixedHeight))
+    const slack = Math.max(0, usableSpan - (fixedHeight + proofH))
+    const extraGap = Math.min(10, Math.floor(slack / 5))
+    const gapBeforeWinner = baseGapBeforeWinner + extraGap
+    const gapBeforeProof = baseGapBeforeProof + extraGap
+    const gapAfterProof = baseGapAfterProof + extraGap
+    const remainingSlack = Math.max(0, slack - extraGap * 3)
+
+    let cursorY = headerSafeTop + Math.floor(remainingSlack / 2)
+
+    // Eyebrow badge
+    drawPill(ctx, contentX, cursorY, eyebrowText, {
+      font: `800 21px ${FONT_FAMILY}`,
+      textColor: payload.isDaily ? '#fde68a' : '#bef264',
+      bgColor: payload.isDaily
+        ? 'rgba(251, 191, 36, 0.16)'
+        : 'rgba(163, 230, 53, 0.14)',
+      borderColor: payload.isDaily
+        ? 'rgba(251, 191, 36, 0.42)'
+        : 'rgba(163, 230, 53, 0.4)',
+      height: eyebrowH,
+      paddingX: 24,
+    })
+    cursorY += eyebrowH + gapAfterEyebrow
+
+    // Bet Title
+    ctx.save()
+    ctx.font = `900 ${titleFontSize}px ${FONT_FAMILY}`
+    ctx.fillStyle = '#fafafa'
+    ctx.textAlign = 'left'
+    ctx.textBaseline = 'top'
+    for (const line of titleLines) {
+      ctx.fillText(line, contentX, cursorY)
+      cursorY += titleLineHeight
+    }
+    ctx.restore()
+
+    if (payload.creatorNickname) {
+      cursorY += 6
+      ctx.save()
+      ctx.font = `600 23px ${FONT_FAMILY}`
+      ctx.fillStyle = '#a1a1aa'
+      ctx.textAlign = 'left'
+      ctx.textBaseline = 'top'
+      ctx.fillText(`Propuesta por @${payload.creatorNickname}`, contentX, cursorY)
+      ctx.restore()
+      cursorY += 30
+    } else {
+      cursorY += 6
+    }
+
+    // Hero Winner Card
+    cursorY += gapBeforeWinner
+    ctx.save()
+    ctx.shadowColor = 'rgba(163, 230, 53, 0.22)'
+    ctx.shadowBlur = 40
+    drawRoundedRect(ctx, contentX, cursorY, contentW, winnerCardH, 34)
+    const winnerGrad = ctx.createLinearGradient(
+      contentX,
+      cursorY,
+      contentX + contentW,
+      cursorY + winnerCardH
+    )
+    winnerGrad.addColorStop(0, 'rgba(163, 230, 53, 0.20)')
+    winnerGrad.addColorStop(0.55, 'rgba(24, 24, 27, 0.96)')
+    winnerGrad.addColorStop(1, 'rgba(16, 185, 129, 0.14)')
+    ctx.fillStyle = winnerGrad
+    ctx.fill()
+    ctx.restore()
+
+    ctx.save()
+    drawRoundedRect(ctx, contentX, cursorY, contentW, winnerCardH, 34)
+    ctx.lineWidth = 3
+    ctx.strokeStyle = 'rgba(163, 230, 53, 0.6)'
+    ctx.stroke()
+    ctx.restore()
+
+    const winnerLabelText = payload.winnerOption
+      ? `🏆  OPCIÓN GANADORA (${payload.winnerOption})`
+      : '🏆  OPCIÓN GANADORA'
+    ctx.save()
+    ctx.font = `900 22px ${FONT_FAMILY}`
+    ctx.fillStyle = '#a3e635'
+    ctx.textAlign = 'left'
+    ctx.textBaseline = 'top'
+    ctx.fillText(winnerLabelText, contentX + 48, cursorY + 30)
+    ctx.restore()
+
+    if (
+      typeof payload.winnerPercent === 'number' &&
+      payload.winnerPercent > 0
+    ) {
+      const pctText = `${payload.winnerPercent}% del bote`
+      ctx.save()
+      ctx.font = `800 21px ${FONT_FAMILY}`
+      const pctW = Math.ceil(ctx.measureText(pctText).width + 42)
+      ctx.restore()
+      drawPill(ctx, contentX + contentW - 48 - pctW, cursorY + 21, pctText, {
+        font: `800 21px ${FONT_FAMILY}`,
+        textColor: '#09090b',
+        bgColor: '#a3e635',
+        borderColor: '#a3e635',
+        height: 42,
+        paddingX: 21,
+      })
+    }
+
+    ctx.save()
+    ctx.font = `900 ${winnerFontSize}px ${FONT_FAMILY}`
+    ctx.fillStyle = '#ecfccb'
+    ctx.textAlign = 'left'
+    ctx.textBaseline = 'top'
+    let winnerTextY = cursorY + 84
+    for (const line of winnerLines) {
+      ctx.fillText(line, contentX + 48, winnerTextY)
+      winnerTextY += winnerLineHeight
+    }
+    ctx.restore()
+
+    cursorY += winnerCardH + gapBeforeProof
+
+    // Tall Portrait Proof Container (blurred darkened cover backdrop + full contain foreground)
+    drawPortraitProofImage(
+      ctx,
+      proofImage,
+      contentX,
+      cursorY,
+      contentW,
+      proofH,
+      36
+    )
+    cursorY += proofH + gapAfterProof
+
+    // Total Pot Card
+    ctx.save()
+    drawRoundedRect(ctx, contentX, cursorY, contentW, potCardH, 34)
+    ctx.fillStyle = 'rgba(24, 24, 27, 0.92)'
+    ctx.fill()
+    ctx.lineWidth = 2
+    ctx.strokeStyle = 'rgba(63, 63, 70, 0.85)'
+    ctx.stroke()
+
+    const barInsetY = 28
+    drawRoundedRect(
+      ctx,
+      contentX + 28,
+      cursorY + barInsetY,
+      10,
+      potCardH - barInsetY * 2,
+      5
+    )
+    ctx.fillStyle = '#a3e635'
+    ctx.fill()
+
+    ctx.textAlign = 'left'
+    ctx.textBaseline = 'top'
+    ctx.fillStyle = '#a1a1aa'
+    ctx.font = `800 22px ${FONT_FAMILY}`
+    ctx.fillText(
+      'BOTE TOTAL EN JUEGO',
+      contentX + 68,
+      cursorY + (hasParticipants ? 28 : 30)
+    )
+
+    ctx.fillStyle = '#a3e635'
+    ctx.font = `900 66px ${FONT_FAMILY}`
+    ctx.fillText(
+      `${payload.totalPot.toLocaleString('es-ES')} 🪙`,
+      contentX + 68,
+      cursorY + (hasParticipants ? 64 : 68)
+    )
+
+    if (hasParticipants) {
+      const label =
+        payload.participantCount === 1
+          ? '1 colega se empirró'
+          : `${payload.participantCount} colegas se empirraron`
+      ctx.fillStyle = '#d4d4d8'
+      ctx.font = `600 23px ${FONT_FAMILY}`
+      ctx.fillText(`👥  ${label}`, contentX + 68, cursorY + 146)
+    }
+    ctx.restore()
+
+    drawStoryFooterWatermark(ctx)
+    return
+  }
+
+  let cursorY = hasProof ? 228 : 264
+
+  // Eyebrow badge
   drawPill(ctx, contentX, cursorY, eyebrowText, {
     font: `800 ${hasProof ? 22 : 24}px ${FONT_FAMILY}`,
     textColor: payload.isDaily ? '#fde68a' : '#bef264',

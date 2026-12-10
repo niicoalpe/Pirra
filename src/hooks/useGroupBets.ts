@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { RealtimeChannel } from '@supabase/supabase-js'
 import { compressProofImage } from '../lib/imageCompression'
 import { notifyGroupPush } from '../lib/pushNotifications'
 import { supabase } from '../lib/supabase'
@@ -276,6 +277,10 @@ async function verifyAllEligibleVotedDirect(
 }
 
 let realtimeChannelSeq = 0
+const REALTIME_REFRESH_DEBOUNCE_MS = 180
+const FOREGROUND_REFRESH_COOLDOWN_MS = 3500
+const CHANNEL_RETRY_BASE_MS = 1500
+const CHANNEL_RETRY_MAX_MS = 15000
 
 export function useGroupBets(
   groupId: string | null,
@@ -294,6 +299,7 @@ export function useGroupBets(
   useEffect(() => {
     betsRef.current = bets
   }, [bets])
+  const loadedKeyRef = useRef<string | null>(null)
   const onRealtimeBetResolvedRef = useRef(onRealtimeBetResolved)
   useEffect(() => {
     onRealtimeBetResolvedRef.current = onRealtimeBetResolved
@@ -310,6 +316,26 @@ export function useGroupBets(
     let cancelled = false
     let refreshTimer: number | null = null
     let resolvedNotifyTimer: number | null = null
+    let reconnectTimer: number | null = null
+    let activeChannel: RealtimeChannel | null = null
+    let isSettingUpChannel = false
+    let subscribeAttemptId = 0
+    let retryCount = 0
+    let hasSubscribedOnce = false
+    let lastSyncAt = Date.now()
+
+    const scheduleRealtimeBetResolved = () => {
+      if (cancelled) return
+      if (resolvedNotifyTimer !== null) {
+        window.clearTimeout(resolvedNotifyTimer)
+      }
+      resolvedNotifyTimer = window.setTimeout(() => {
+        resolvedNotifyTimer = null
+        if (!cancelled) {
+          onRealtimeBetResolvedRef.current?.()
+        }
+      }, 250)
+    }
 
     const fetchBets = (silent: boolean) => {
       const requestId = ++latestRequestIdRef.current
@@ -317,6 +343,26 @@ export function useGroupBets(
       queryGroupBets(groupId, userId)
         .then((data) => {
           if (cancelled || requestId !== latestRequestIdRef.current) return
+
+          if (loadedKeyRef.current === currentKey && betsRef.current.length > 0) {
+            const prevStatusById = new Map(
+              betsRef.current.map((item) => [item.bet.id, item.bet.status])
+            )
+            const newlyResolved = data.some((item) => {
+              const prevStatus = prevStatusById.get(item.bet.id)
+              return (
+                prevStatus !== undefined &&
+                prevStatus !== 'resolved' &&
+                item.bet.status === 'resolved'
+              )
+            })
+            if (newlyResolved) {
+              scheduleRealtimeBetResolved()
+            }
+          }
+
+          lastSyncAt = Date.now()
+          loadedKeyRef.current = currentKey
           betsRef.current = data
           setBets(data)
           setError(null)
@@ -324,6 +370,7 @@ export function useGroupBets(
         })
         .catch((err: unknown) => {
           if (cancelled || requestId !== latestRequestIdRef.current) return
+          lastSyncAt = 0
           if (!silent) {
             setError(
               errorMessage(err, 'No se pudieron cargar las apuestas')
@@ -341,84 +388,272 @@ export function useGroupBets(
       refreshTimer = window.setTimeout(() => {
         refreshTimer = null
         fetchBets(true)
-      }, 150)
+      }, REALTIME_REFRESH_DEBOUNCE_MS)
     }
 
-    const scheduleRealtimeBetResolved = () => {
-      if (cancelled) return
-      if (resolvedNotifyTimer !== null) {
-        window.clearTimeout(resolvedNotifyTimer)
+    const teardownActiveChannel = () => {
+      if (activeChannel) {
+        const previous = activeChannel
+        activeChannel = null
+        void supabase.removeChannel(previous)
       }
-      resolvedNotifyTimer = window.setTimeout(() => {
-        resolvedNotifyTimer = null
+    }
+
+    const isChannelHealthyOrConnecting = (): boolean => {
+      if (isSettingUpChannel) return true
+      if (!activeChannel) return false
+      if (activeChannel.state === 'joined') {
+        return supabase.realtime.isConnected()
+      }
+      if (activeChannel.state === 'joining') {
+        return (
+          supabase.realtime.isConnected() || supabase.realtime.isConnecting()
+        )
+      }
+      return false
+    }
+
+    const scheduleChannelReconnect = () => {
+      if (cancelled || reconnectTimer !== null) return
+      if (
+        typeof document !== 'undefined' &&
+        document.visibilityState === 'hidden'
+      ) {
+        return
+      }
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        return
+      }
+
+      const delay = Math.min(
+        CHANNEL_RETRY_MAX_MS,
+        CHANNEL_RETRY_BASE_MS * Math.pow(2, retryCount)
+      )
+      retryCount = Math.min(retryCount + 1, 5)
+      reconnectTimer = window.setTimeout(() => {
+        reconnectTimer = null
         if (!cancelled) {
-          onRealtimeBetResolvedRef.current?.()
+          void setupRealtimeChannel()
         }
-      }, 250)
+      }, delay)
+    }
+
+    const setupRealtimeChannel = async (): Promise<void> => {
+      if (cancelled) return
+      const attemptId = ++subscribeAttemptId
+      isSettingUpChannel = true
+
+      if (reconnectTimer !== null) {
+        window.clearTimeout(reconnectTimer)
+        reconnectTimer = null
+      }
+
+      teardownActiveChannel()
+
+      try {
+        const { data: sessionData } = await supabase.auth.getSession()
+        if (cancelled || attemptId !== subscribeAttemptId) {
+          return
+        }
+        const accessToken = sessionData.session?.access_token
+        if (accessToken) {
+          await supabase.realtime.setAuth(accessToken)
+        }
+      } catch {
+        // Best-effort token hydration; continue subscribing if transient error occurs
+      } finally {
+        if (attemptId === subscribeAttemptId) {
+          isSettingUpChannel = false
+        }
+      }
+
+      if (cancelled || attemptId !== subscribeAttemptId) return
+
+      const groupFilter = `group_id=eq.${groupId}`
+      const channel = supabase
+        .channel(`group-bets:${groupId}:${++realtimeChannelSeq}`)
+        .on(
+          'postgres_changes',
+          {
+            event: 'INSERT',
+            schema: 'public',
+            table: 'bets',
+            filter: groupFilter,
+          },
+          () => {
+            scheduleRealtimeRefresh()
+          }
+        )
+        .on(
+          'postgres_changes',
+          {
+            event: 'UPDATE',
+            schema: 'public',
+            table: 'bets',
+            filter: groupFilter,
+          },
+          (payload) => {
+            scheduleRealtimeRefresh()
+            const nextBet = payload.new as Partial<Bet> | null
+            if (nextBet?.status === 'resolved' || !nextBet?.status) {
+              scheduleRealtimeBetResolved()
+            }
+          }
+        )
+        .on(
+          'postgres_changes',
+          {
+            event: 'DELETE',
+            schema: 'public',
+            table: 'bets',
+            filter: groupFilter,
+          },
+          () => {
+            scheduleRealtimeRefresh()
+          }
+        )
+        .on(
+          'postgres_changes',
+          {
+            event: '*',
+            schema: 'public',
+            table: 'wagers',
+          },
+          scheduleRealtimeRefresh
+        )
+        .on(
+          'postgres_changes',
+          {
+            event: '*',
+            schema: 'public',
+            table: 'bet_reactions',
+          },
+          scheduleRealtimeRefresh
+        )
+        .on(
+          'postgres_changes',
+          {
+            event: '*',
+            schema: 'public',
+            table: 'group_members',
+            filter: groupFilter,
+          },
+          scheduleRealtimeRefresh
+        )
+
+      activeChannel = channel
+
+      channel.subscribe((status) => {
+        if (cancelled || activeChannel !== channel) return
+
+        if (status === 'SUBSCRIBED') {
+          retryCount = 0
+          if (hasSubscribedOnce) {
+            scheduleRealtimeRefresh()
+          }
+          hasSubscribedOnce = true
+        } else if (
+          status === 'CHANNEL_ERROR' ||
+          status === 'TIMED_OUT' ||
+          status === 'CLOSED'
+        ) {
+          scheduleChannelReconnect()
+        }
+      })
     }
 
     fetchBets(false)
+    void setupRealtimeChannel()
 
-    const channel = supabase
-      .channel(`group-bets:${groupId}:${++realtimeChannelSeq}`)
-      .on(
-        'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: 'bets',
-          filter: `group_id=eq.${groupId}`,
-        },
-        (payload) => {
-          scheduleRealtimeRefresh()
-          const nextBet = payload.new as Partial<Bet> | null
-          if (
-            nextBet?.status === 'resolved' ||
-            (payload.eventType === 'UPDATE' && !nextBet?.status)
-          ) {
-            scheduleRealtimeBetResolved()
-          }
+    const {
+      data: { subscription: authSubscription },
+    } = supabase.auth.onAuthStateChange((event, nextSession) => {
+      if (cancelled) return
+      if (
+        (event === 'TOKEN_REFRESHED' || event === 'SIGNED_IN') &&
+        nextSession?.access_token
+      ) {
+        void supabase.realtime.setAuth(nextSession.access_token)
+        if (!isChannelHealthyOrConnecting()) {
+          retryCount = 0
+          void setupRealtimeChannel()
         }
-      )
-      .on(
-        'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: 'wagers',
-        },
-        scheduleRealtimeRefresh
-      )
-      .on(
-        'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: 'bet_reactions',
-        },
-        scheduleRealtimeRefresh
-      )
-      .on(
-        'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: 'group_members',
-          filter: `group_id=eq.${groupId}`,
-        },
-        scheduleRealtimeRefresh
-      )
-      .subscribe()
+      }
+    })
+
+    const handleForegroundResume = () => {
+      if (cancelled) return
+      if (
+        typeof document !== 'undefined' &&
+        document.visibilityState === 'hidden'
+      ) {
+        return
+      }
+
+      if (!isChannelHealthyOrConnecting()) {
+        retryCount = 0
+        void setupRealtimeChannel()
+      }
+
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        return
+      }
+
+      const now = Date.now()
+      if (now - lastSyncAt < FOREGROUND_REFRESH_COOLDOWN_MS) {
+        return
+      }
+      lastSyncAt = now
+      fetchBets(true)
+    }
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        handleForegroundResume()
+      }
+    }
+
+    const handleOnline = () => {
+      if (cancelled) return
+      retryCount = 0
+      if (!isChannelHealthyOrConnecting()) {
+        void setupRealtimeChannel()
+      }
+      const now = Date.now()
+      if (now - lastSyncAt >= 1000) {
+        lastSyncAt = now
+        fetchBets(true)
+      }
+    }
+
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange)
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('focus', handleForegroundResume)
+      window.addEventListener('online', handleOnline)
+    }
 
     return () => {
       cancelled = true
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange)
+      }
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('focus', handleForegroundResume)
+        window.removeEventListener('online', handleOnline)
+      }
+      authSubscription.unsubscribe()
       if (refreshTimer !== null) {
         window.clearTimeout(refreshTimer)
       }
       if (resolvedNotifyTimer !== null) {
         window.clearTimeout(resolvedNotifyTimer)
       }
-      void supabase.removeChannel(channel)
+      if (reconnectTimer !== null) {
+        window.clearTimeout(reconnectTimer)
+      }
+      teardownActiveChannel()
     }
   }, [groupId, userId, currentKey])
 
@@ -432,6 +667,7 @@ export function useGroupBets(
     try {
       const data = await queryGroupBets(groupId, userId)
       if (requestId === latestRequestIdRef.current) {
+        loadedKeyRef.current = currentKey
         betsRef.current = data
         setBets(data)
         setLoadedKey(currentKey)
