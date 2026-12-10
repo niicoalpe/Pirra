@@ -1,5 +1,13 @@
-import { useEffect, useState, type FormEvent } from 'react'
-import { Loader2, Mail, Lock, Sparkles, ArrowRight } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
+import { Loader2, Mail, Lock, Sparkles, ArrowRight, RotateCw } from 'lucide-react'
+import {
+  generateGoogleNoncePair,
+  googleClientId,
+  isGoogleAuthConfigured,
+  loadGoogleIdentityScript,
+  type GoogleAccountsId,
+  type GoogleCredentialResponse,
+} from '../lib/googleAuth'
 import { isSupabaseConfigured, supabase } from '../lib/supabase'
 import { PENDING_JOIN_CODE_STORAGE_KEY } from '../hooks/usePirraSession'
 
@@ -29,6 +37,15 @@ function mapAuthError(message: string): string {
   if (lower.includes('provider is not enabled')) {
     return 'El inicio de sesión con Google no está habilitado.'
   }
+  if (lower.includes('nonce')) {
+    return 'La verificación de seguridad con Google caducó. Inténtalo de nuevo.'
+  }
+  if (lower.includes('unacceptable audience') || lower.includes('aud claim')) {
+    return 'El Client ID de Google no coincide con la configuración del servidor.'
+  }
+  if (lower.includes('id_token') || lower.includes('token is expired')) {
+    return 'La credencial de Google caducó. Inténtalo de nuevo.'
+  }
   if (lower.includes('access_denied')) {
     return 'Acceso cancelado. Inténtalo de nuevo.'
   }
@@ -41,84 +58,191 @@ function mapAuthError(message: string): string {
   return message
 }
 
-function GoogleIcon() {
-  return (
-    <svg className="w-5 h-5 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-      <path
-        fill="#4285F4"
-        d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17z"
-      />
-      <path
-        fill="#34A853"
-        d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24z"
-      />
-      <path
-        fill="#FBBC05"
-        d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14z"
-      />
-      <path
-        fill="#EA4335"
-        d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96z"
-      />
-    </svg>
-  )
-}
-
 export function AuthScreen({ pendingJoinCode }: AuthScreenProps) {
   const [mode, setMode] = useState<AuthMode>('login')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [loading, setLoading] = useState(false)
   const [googleLoading, setGoogleLoading] = useState(false)
+  const [gisReady, setGisReady] = useState(false)
+  const [gisLoadError, setGisLoadError] = useState<string | null>(null)
+  const [gisInitRevision, setGisInitRevision] = useState(0)
   const [resetLoading, setResetLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [infoMessage, setInfoMessage] = useState<string | null>(null)
 
+  const googleWrapperRef = useRef<HTMLDivElement | null>(null)
+  const googleButtonRef = useRef<HTMLDivElement | null>(null)
+  const rawNonceRef = useRef<string | null>(null)
+  const pendingJoinCodeRef = useRef<string | null>(pendingJoinCode)
+  const mountedRef = useRef(true)
+
   const isBusy = loading || googleLoading || resetLoading
 
   useEffect(() => {
-    // Al volver con "atrás" desde Google (bfcache) el botón no debe quedarse bloqueado
-    const onPageShow = (event: PageTransitionEvent) => {
-      if (event.persisted) setGoogleLoading(false)
+    pendingJoinCodeRef.current = pendingJoinCode
+  }, [pendingJoinCode])
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      try {
+        window.google?.accounts?.id?.cancel()
+      } catch {
+        // Ignore cleanup errors if GIS did not finish initializing
+      }
     }
-    window.addEventListener('pageshow', onPageShow)
-    return () => window.removeEventListener('pageshow', onPageShow)
   }, [])
 
-  const handleGoogleSignIn = async () => {
-    setError(null)
-    setInfoMessage(null)
+  const refreshGoogleIdentity = useCallback(() => {
+    setGisReady(false)
+    setGisLoadError(null)
+    setGisInitRevision((rev) => rev + 1)
+  }, [])
 
-    if (pendingJoinCode) {
-      try {
-        sessionStorage.setItem(PENDING_JOIN_CODE_STORAGE_KEY, pendingJoinCode)
-      } catch {
-        // Ignore storage errors (e.g. private browsing)
-      }
-    }
+  const handleGoogleCredential = useCallback(
+    async (response: GoogleCredentialResponse) => {
+      setError(null)
+      setInfoMessage(null)
 
-    setGoogleLoading(true)
-    try {
-      const { error: oauthError } = await supabase.auth.signInWithOAuth({
-        provider: 'google',
-        options: {
-          redirectTo: window.location.href,
-        },
-      })
-      if (oauthError) {
-        const mapped = mapAuthError(oauthError.message)
+      if (!response?.credential) {
         setError(
-          mapped === oauthError.message
-            ? 'No se pudo iniciar sesión con Google. Inténtalo de nuevo.'
-            : mapped
+          'No se recibió una credencial válida de Google. Inténtalo de nuevo.'
         )
-        setGoogleLoading(false)
+        return
       }
-    } catch {
-      setError('No se pudo conectar con Google. Inténtalo de nuevo.')
-      setGoogleLoading(false)
+
+      const currentNonce = rawNonceRef.current
+      if (!currentNonce) {
+        setError(
+          'La verificación de seguridad con Google caducó. Inténtalo de nuevo.'
+        )
+        refreshGoogleIdentity()
+        return
+      }
+
+      const joinCode = pendingJoinCodeRef.current
+      if (joinCode) {
+        try {
+          sessionStorage.setItem(PENDING_JOIN_CODE_STORAGE_KEY, joinCode)
+        } catch {
+          // Ignore storage errors (e.g. private browsing)
+        }
+      }
+
+      setGoogleLoading(true)
+      try {
+        const { data, error: idTokenError } =
+          await supabase.auth.signInWithIdToken({
+            provider: 'google',
+            token: response.credential,
+            nonce: currentNonce,
+          })
+
+        if (!mountedRef.current) return
+
+        if (idTokenError || !data.session) {
+          const rawMessage = idTokenError?.message ?? ''
+          const mapped = rawMessage ? mapAuthError(rawMessage) : ''
+          setError(
+            !rawMessage || mapped === rawMessage
+              ? 'No se pudo iniciar sesión con Google. Inténtalo de nuevo.'
+              : mapped
+          )
+          setGoogleLoading(false)
+          refreshGoogleIdentity()
+        }
+      } catch {
+        if (!mountedRef.current) return
+        setError('No se pudo conectar con Google. Inténtalo de nuevo.')
+        setGoogleLoading(false)
+        refreshGoogleIdentity()
+      }
+    },
+    [refreshGoogleIdentity]
+  )
+
+  useEffect(() => {
+    if (!googleClientId) return
+
+    let cancelled = false
+    let resizeObserver: ResizeObserver | null = null
+    let lastRenderedWidth = 0
+
+    const computeButtonWidth = (container: HTMLElement): number => {
+      const measured = Math.floor(container.getBoundingClientRect().width)
+      if (!measured) return 320
+      return Math.min(400, Math.max(200, measured))
     }
-  }
+
+    const renderGsiButton = (googleId: GoogleAccountsId, width: number) => {
+      const target = googleButtonRef.current
+      if (!target) return
+      target.innerHTML = ''
+      googleId.renderButton(target, {
+        type: 'standard',
+        theme: 'filled_black',
+        size: 'large',
+        text: 'continue_with',
+        shape: 'pill',
+        logo_alignment: 'left',
+        locale: 'es',
+        width,
+      })
+      lastRenderedWidth = width
+    }
+
+    void (async () => {
+      try {
+        const [{ rawNonce, hashedNonce }, googleId] = await Promise.all([
+          generateGoogleNoncePair(),
+          loadGoogleIdentityScript(),
+        ])
+        if (cancelled) return
+
+        rawNonceRef.current = rawNonce
+
+        googleId.initialize({
+          client_id: googleClientId,
+          nonce: hashedNonce,
+          use_fedcm_for_prompt: true,
+          callback: (response) => {
+            void handleGoogleCredential(response)
+          },
+        })
+
+        const wrapper = googleWrapperRef.current
+        if (wrapper) {
+          const initialWidth = computeButtonWidth(wrapper)
+          renderGsiButton(googleId, initialWidth)
+
+          if (typeof ResizeObserver !== 'undefined') {
+            resizeObserver = new ResizeObserver(() => {
+              if (cancelled || !googleWrapperRef.current) return
+              const nextWidth = computeButtonWidth(googleWrapperRef.current)
+              if (Math.abs(nextWidth - lastRenderedWidth) >= 4) {
+                renderGsiButton(googleId, nextWidth)
+              }
+            })
+            resizeObserver.observe(wrapper)
+          }
+        }
+
+        setGisReady(true)
+      } catch {
+        if (cancelled) return
+        setGisLoadError(
+          'No se pudo cargar el botón de Google. Revisa tu conexión o bloqueador de anuncios.'
+        )
+      }
+    })()
+
+    return () => {
+      cancelled = true
+      resizeObserver?.disconnect()
+    }
+  }, [gisInitRevision, handleGoogleCredential])
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
@@ -250,34 +374,68 @@ export function AuthScreen({ pendingJoinCode }: AuthScreenProps) {
 
         {/* Card */}
         <div className="bg-zinc-900/90 border border-zinc-800/80 rounded-2xl p-5 shadow-xl shadow-black/40 space-y-5">
-          {/* Google OAuth primary button */}
-          <button
-            type="button"
-            onClick={handleGoogleSignIn}
-            disabled={isBusy}
-            className="w-full py-3 px-4 rounded-xl bg-white hover:bg-zinc-100 disabled:opacity-60 disabled:cursor-not-allowed text-zinc-950 font-bold text-sm transition-colors shadow-sm flex items-center justify-center gap-3"
-          >
-            {googleLoading ? (
-              <>
-                <Loader2 className="w-4 h-4 animate-spin text-zinc-700" />
-                <span>Conectando con Google...</span>
-              </>
-            ) : (
-              <>
-                <GoogleIcon />
-                <span>Continuar con Google</span>
-              </>
-            )}
-          </button>
+          {/* Google Identity Services official button */}
+          {isGoogleAuthConfigured && (
+            <>
+              {gisLoadError ? (
+                <div className="rounded-xl bg-zinc-950 border border-zinc-800 px-3.5 py-2.5 flex items-center justify-between gap-3">
+                  <p className="text-xs text-zinc-400 leading-snug">
+                    {gisLoadError}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={refreshGoogleIdentity}
+                    disabled={isBusy}
+                    className="shrink-0 inline-flex items-center gap-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 px-2.5 py-1.5 text-xs font-semibold text-zinc-100 transition-colors"
+                  >
+                    <RotateCw className="w-3.5 h-3.5" />
+                    <span>Reintentar</span>
+                  </button>
+                </div>
+              ) : (
+                <div
+                  ref={googleWrapperRef}
+                  className="relative w-full min-h-[40px] flex items-center justify-center"
+                >
+                  <div
+                    ref={googleButtonRef}
+                    style={{ colorScheme: 'light' }}
+                    className={`flex items-center justify-center transition-opacity ${
+                      googleLoading || !gisReady
+                        ? 'opacity-0 pointer-events-none'
+                        : isBusy
+                          ? 'opacity-50 pointer-events-none'
+                          : 'opacity-100'
+                    }`}
+                  />
 
-          {/* Divider */}
-          <div className="relative flex items-center">
-            <div className="flex-grow border-t border-zinc-800" />
-            <span className="mx-3 shrink-0 text-xs font-medium text-zinc-500">
-              o con tu email
-            </span>
-            <div className="flex-grow border-t border-zinc-800" />
-          </div>
+                  {(googleLoading || !gisReady) && (
+                    <div
+                      role="status"
+                      aria-live="polite"
+                      className="absolute inset-0 rounded-full bg-zinc-950 border border-zinc-700/80 px-4 flex items-center justify-center gap-2.5 text-xs font-semibold text-zinc-200"
+                    >
+                      <Loader2 className="w-4 h-4 animate-spin text-lime-400 shrink-0" />
+                      <span>
+                        {googleLoading
+                          ? 'Conectando con Google...'
+                          : 'Cargando Google...'}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Divider */}
+              <div className="relative flex items-center">
+                <div className="flex-grow border-t border-zinc-800" />
+                <span className="mx-3 shrink-0 text-xs font-medium text-zinc-500">
+                  o con tu email
+                </span>
+                <div className="flex-grow border-t border-zinc-800" />
+              </div>
+            </>
+          )}
 
           {/* Toggle Entrar / Crear cuenta */}
           <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-zinc-950 border border-zinc-800/80">
